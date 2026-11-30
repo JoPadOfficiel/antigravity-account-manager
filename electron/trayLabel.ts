@@ -117,8 +117,9 @@ export function formatTrayMenuAccountLabel(
   nickname: string,
   slotIndex: number,
   _emailHint?: string,
+  fallbackName = '未命名账号',
 ): string {
-  const trimmed = nickname.trim() || '未命名账号';
+  const trimmed = nickname.trim() || fallbackName;
   const compact = middleTruncateToWidth(trimmed, 26);
   return `#${slotIndex} · ${compact}`;
 }

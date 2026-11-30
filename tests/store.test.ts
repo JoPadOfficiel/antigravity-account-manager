@@ -7,6 +7,7 @@ import {
   ProfileStore,
   createDefaultSettings,
   generateNextAccountDefaults,
+  isAutoPlaceholderNickname,
 } from '../electron/store';
 
 describe('ProfileStore', () => {
@@ -61,9 +62,15 @@ describe('ProfileStore', () => {
     }
   });
 
-  it('generates sequential account defaults, reuses gaps, and defaults to oauth-personal', () => {
+  it('generates sequential account defaults, reuses gaps, and defaults to auto language', () => {
     const defaults = createDefaultSettings();
     expect(defaults.defaultAuthMode).toBe('oauth-personal');
+    expect(defaults.language).toBe('auto');
+
+    const enDefault = generateNextAccountDefaults([], 'en');
+    expect(enDefault.nickname).toBe('Account 1');
+    expect(isAutoPlaceholderNickname('Account 1')).toBe(true);
+    expect(isAutoPlaceholderNickname('账号 1')).toBe(true);
 
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-mgr-defaults-'));
     const store = new ProfileStore(path.join(dir, 'profiles.json'));
@@ -130,6 +137,16 @@ describe('ProfileStore', () => {
       const updated2 = store.syncDetectedIdentity(slot2.id, 'alice@work.com');
       expect(updated2?.emailHint).toBe('alice@work.com');
       expect(updated2?.nickname).toBe('alice@work.com');
+
+      const enSlot = store.upsertAccount({
+        nickname: 'Account 1',
+        color: '#06b6d4',
+        isolationMode: 'isolated',
+        preferredAuthMode: 'oauth-personal',
+      });
+      const updatedEnSlot = store.syncDetectedIdentity(enSlot.id, 'bob@example.com');
+      expect(updatedEnSlot?.nickname).toBe('bob');
+      expect(updatedEnSlot?.emailHint).toBe('bob@example.com');
 
       // Custom nickname should be preserved while emailHint is populated
       const updatedCustom = store.syncDetectedIdentity(customSlot.id, 'vip@gmail.com');

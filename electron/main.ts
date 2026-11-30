@@ -13,6 +13,12 @@ import {
   shell,
   Tray,
 } from 'electron';
+import {
+  detectLanguageFromLocale,
+  getLanguageDisplayLabel,
+  getMessages,
+  resolveLanguage,
+} from '../shared/i18n';
 import type {
   AccountProfile,
   AccountSaveInput,
@@ -25,6 +31,7 @@ import type {
   PostRestartCommandItem,
   PostRestartHooksResult,
   ProfileSessionStatus,
+  ResolvedLanguage,
   RuntimeInfo,
   SwitchStartInput,
   UpdateState,
@@ -194,12 +201,38 @@ function recordAudit(entry: AuditEntry): void {
   broadcastState();
 }
 
+function getSystemLocale(): string {
+  try {
+    if (typeof app.getPreferredSystemLanguages === 'function') {
+      const preferred = app.getPreferredSystemLanguages();
+      if (Array.isArray(preferred) && preferred[0]) {
+        return preferred[0];
+      }
+    }
+    const appLocale = app.getLocale?.();
+    if (appLocale) return appLocale;
+  } catch {
+    // fallback below
+  }
+  return Intl.DateTimeFormat().resolvedOptions().locale || 'en-US';
+}
+
+function getResolvedLanguage(): ResolvedLanguage {
+  const sysLocale = getSystemLocale();
+  if (!store) {
+    return detectLanguageFromLocale(sysLocale);
+  }
+  return resolveLanguage(store.getSettings().language, sysLocale);
+}
+
 function getProbeCwd(): string {
   return path.join(app.getPath('userData'), 'probe-workspace');
 }
 
 function getSnapshotState(): AppStateSnapshot {
   const data = store.getState();
+  const systemLocale = getSystemLocale();
+  const resolvedLanguage = resolveLanguage(data.settings.language, systemLocale);
   return {
     accounts: data.accounts,
     activeAccountId: data.activeAccountId,
@@ -211,6 +244,8 @@ function getSnapshotState(): AppStateSnapshot {
     workflowState: { ...workflowState },
     updateState: { ...updateState },
     isRefreshing,
+    resolvedLanguage,
+    systemLocale,
   };
 }
 
@@ -267,6 +302,11 @@ function isAccountCurrentlyRunning(
 function updateTray(): void {
   if (!tray) return;
   const data = store.getState();
+  const sysLocale = getSystemLocale();
+  const lang = resolveLanguage(data.settings.language, sysLocale);
+  const detectedLangLabel = getLanguageDisplayLabel(detectLanguageFromLocale(sysLocale));
+  const trayMsgs = getMessages(lang).tray;
+
   const activeIdx = data.activeAccountId
     ? data.accounts.findIndex((a) => a.id === data.activeAccountId)
     : -1;
@@ -291,12 +331,19 @@ function updateTray(): void {
     {
       label:
         active && activeSlotIndex
-          ? `当前：${formatTrayMenuAccountLabel(active.nickname, activeSlotIndex, active.emailHint)}`
-          : '当前：未激活账号',
+          ? trayMsgs.currentPrefix(
+              formatTrayMenuAccountLabel(
+                active.nickname,
+                activeSlotIndex,
+                active.emailHint,
+                trayMsgs.unnamedAccount,
+              ),
+            )
+          : trayMsgs.noActive,
       enabled: false,
     },
     {
-      label: appStatus?.running ? 'Antigravity 运行中' : 'Antigravity 未运行',
+      label: appStatus?.running ? trayMsgs.appRunning : trayMsgs.appStopped,
       enabled: false,
     },
     { type: 'separator' },
@@ -304,7 +351,7 @@ function updateTray(): void {
 
   if (data.accounts.length > 0) {
     menuItems.push({
-      label: '切换账号',
+      label: trayMsgs.switchAccount,
       submenu: data.accounts.map((acc, idx) => {
         const status = sessionStatuses[acc.id];
         const readyTag = status?.authenticated ? '✓' : '○';
@@ -320,14 +367,14 @@ function updateTray(): void {
     });
   } else {
     menuItems.push({
-      label: '暂无账号槽位，请先添加',
+      label: trayMsgs.noAccounts,
       enabled: false,
     });
   }
 
   menuItems.push(
     {
-      label: '添加账号（浏览器 ACP 认证）',
+      label: trayMsgs.addAccount,
       enabled: !isWorkflowRunning(),
       click: () => {
         showMainWindow();
@@ -335,14 +382,14 @@ function updateTray(): void {
       },
     },
     {
-      label: isRefreshing ? '正在刷新状态...' : '刷新状态',
+      label: isRefreshing ? trayMsgs.refreshing : trayMsgs.refresh,
       enabled: !isRefreshing && !isWorkflowRunning(),
       click: () => {
         void refreshAll();
       },
     },
     {
-      label: isUpdateBusy() ? '正在检查或更新版本...' : '检查版本更新...',
+      label: isUpdateBusy() ? trayMsgs.updating : trayMsgs.checkUpdate,
       enabled: !isUpdateBusy(),
       click: () => {
         showMainWindow();
@@ -353,7 +400,7 @@ function updateTray(): void {
     ...(process.platform === 'darwin'
       ? [
           {
-            label: '状态栏显示槽位编号 (#1/#2)',
+            label: trayMsgs.showTraySlot,
             type: 'checkbox' as const,
             checked: data.settings.showTrayAccount,
             click: (item: Electron.MenuItem) => {
@@ -364,11 +411,43 @@ function updateTray(): void {
         ]
       : []),
     {
-      label: '打开主面板',
+      label: trayMsgs.languageMenu,
+      submenu: [
+        {
+          label: trayMsgs.languageFollowSystem(detectedLangLabel),
+          type: 'radio',
+          checked: data.settings.language === 'auto',
+          click: () => {
+            store.updateSettings({ language: 'auto' });
+            broadcastState();
+          },
+        },
+        {
+          label: '简体中文',
+          type: 'radio',
+          checked: data.settings.language === 'zh-CN',
+          click: () => {
+            store.updateSettings({ language: 'zh-CN' });
+            broadcastState();
+          },
+        },
+        {
+          label: 'English',
+          type: 'radio',
+          checked: data.settings.language === 'en',
+          click: () => {
+            store.updateSettings({ language: 'en' });
+            broadcastState();
+          },
+        },
+      ],
+    },
+    {
+      label: trayMsgs.openPanel,
       click: () => showMainWindow(),
     },
     {
-      label: '退出',
+      label: trayMsgs.quit,
       click: () => app.quit(),
     },
   );
@@ -466,7 +545,7 @@ async function refreshAll(): Promise<AppStateSnapshot> {
       realHome: os.homedir(),
       profilesRootDir: settings.profilesRootDir,
       checkedAt: new Date().toISOString(),
-      error: agyPath ? undefined : '未找到官方 agy CLI 可执行文件，请在设置中检查路径。',
+      error: agyPath ? undefined : getMessages(getResolvedLanguage()).main.agyNotFoundDetail,
     };
 
     if (agyPath) {
@@ -485,15 +564,16 @@ async function refreshAll(): Promise<AppStateSnapshot> {
 }
 
 async function probeSingleAccount(accountId: string): Promise<AppStateSnapshot> {
+  const m = getMessages(getResolvedLanguage()).main;
   const settings = store.getSettings();
   const agyPath = resolveAgyBinary(settings.agyPathOverride);
   const account = store.getAccount(accountId);
   if (!account) {
-    throw new Error('目标账号槽位不存在');
+    throw new Error(m.accountNotFound);
   }
   appStatus = enrichAppStatusWithAccount(await getAntigravityAppStatus(settings.antigravityAppPath));
   if (!agyPath) {
-    throw new Error('未找到官方 agy CLI 可执行文件');
+    throw new Error(m.agyCliNotFound);
   }
   await probeAccountInternal(account, agyPath, settings);
   broadcastState();
@@ -507,6 +587,7 @@ async function executeAcpLoginInProfile(
   env: NodeJS.ProcessEnv,
   signal: AbortSignal,
 ): Promise<void> {
+  const m = getMessages(getResolvedLanguage()).main;
   if (authMode === 'terminal-login') {
     let terminalArgs = ['acp', '--login'];
     const probeClient = new AcpClient({ agyPath, env, onAudit: recordAudit });
@@ -526,8 +607,8 @@ async function executeAcpLoginInProfile(
       ...workflowState,
       phase: 'awaiting_auth',
       authMode,
-      message: `已在该槽位隔离环境中启动官方 agy acp --login，请打开授权链接登录「${target.nickname}」${target.emailHint ? ` (${target.emailHint})` : ''} 并粘贴授权码...`,
-      terminalOutput: '正在等待官方 agy acp --login 输出授权链接...\n',
+      message: m.terminalLoginMsg(target.nickname, target.emailHint),
+      terminalOutput: m.terminalLoginOutputInit,
     };
     broadcastState();
 
@@ -559,7 +640,7 @@ async function executeAcpLoginInProfile(
     ...workflowState,
     phase: 'awaiting_auth',
     authMode,
-    message: `官方 agy acp 已拉起浏览器登录，请完成「${target.nickname}」${target.emailHint ? ` (${target.emailHint})` : ''} 的授权...`,
+    message: m.browserLoginMsg(target.nickname, target.emailHint),
   };
   broadcastState();
 
@@ -593,7 +674,7 @@ function getEffectivePostRestartCommands(settings: AppSettings): PostRestartComm
     return [
       {
         id: 'legacy-post-cmd',
-        name: '重启后命令',
+        name: getMessages(getResolvedLanguage()).main.defaultCommandName,
         command: settings.postRestartCommand.trim(),
         enabled: true,
       },
@@ -604,8 +685,9 @@ function getEffectivePostRestartCommands(settings: AppSettings): PostRestartComm
 
 function formatHookWarningSuffix(hooksResult?: PostRestartHooksResult): string {
   if (!hooksResult || hooksResult.failed.length === 0) return '';
-  const failedNames = hooksResult.failed.map((f) => f.name).join('、');
-  return `（⚠️ ${hooksResult.failed.length} 个插件命令执行失败：${failedNames}，请在「ACP 审计日志」查看详情）`;
+  const lang = getResolvedLanguage();
+  const failedNames = hooksResult.failed.map((f) => f.name).join(lang === 'zh-CN' ? '、' : ', ');
+  return getMessages(lang).main.hookFailureNote(hooksResult.failed.length, failedNames);
 }
 
 async function restartAntigravityForAccount(
@@ -613,8 +695,9 @@ async function restartAntigravityForAccount(
   settings: AppSettings,
   envPreview: Record<string, string>,
 ): Promise<PostRestartHooksResult> {
+  const m = getMessages(getResolvedLanguage()).main;
   if (!fs.existsSync(settings.antigravityAppPath)) {
-    throw new Error(`未找到 Antigravity 应用: ${settings.antigravityAppPath}`);
+    throw new Error(m.appNotFound(settings.antigravityAppPath));
   }
 
   let preservedArgs: string[] = [];
@@ -629,7 +712,7 @@ async function restartAntigravityForAccount(
   workflowState = {
     ...workflowState,
     phase: 'quitting_app',
-    message: `正在优雅退出当前 Antigravity，准备以「${target.nickname}」隔离环境重启...`,
+    message: m.quittingApp(target.nickname),
   };
   broadcastState();
 
@@ -650,7 +733,7 @@ async function restartAntigravityForAccount(
   workflowState = {
     ...workflowState,
     phase: 'launching_app',
-    message: `正在注入隔离环境变量（HOME=${envPreview.HOME}）${launchArgs.length > 0 ? ` 与启动参数（${launchArgs.join(' ')}）` : ''} 并重启 Antigravity...`,
+    message: m.launchingApp(envPreview.HOME, launchArgs),
   };
   broadcastState();
 
@@ -669,7 +752,7 @@ async function restartAntigravityForAccount(
   if (hasCdpFlag || effectiveCommands.some((c) => c.enabled && c.command.trim())) {
     workflowState = {
       ...workflowState,
-      message: 'Antigravity 已重启，正在等待工作台 CDP 页面就绪并自动挂载扩展插件...',
+      message: m.attachingHooks,
     };
     broadcastState();
     return await runPostRestartCommands(effectiveCommands, {
@@ -685,13 +768,14 @@ async function restartAntigravityForAccount(
 }
 
 async function startLoginFlow(input: LoginStartInput): Promise<void> {
+  const m = getMessages(getResolvedLanguage()).main;
   if (isWorkflowRunning()) {
-    throw new Error('当前有操作正在进行中，请稍候或取消后再试');
+    throw new Error(m.operationInProgress);
   }
 
   const target = store.getAccount(input.accountId);
   if (!target) {
-    throw new Error('目标账号槽位不存在');
+    throw new Error(m.accountNotFound);
   }
 
   const settings = store.getSettings();
@@ -702,8 +786,8 @@ async function startLoginFlow(input: LoginStartInput): Promise<void> {
       phase: 'error',
       targetAccountId: target.id,
       authMode: input.authMode,
-      message: 'ACP 登录失败',
-      error: '未找到官方 agy CLI 可执行文件',
+      message: m.loginFailedTitle,
+      error: m.agyCliNotFound,
     };
     broadcastState();
     return;
@@ -719,7 +803,7 @@ async function startLoginFlow(input: LoginStartInput): Promise<void> {
       targetAccountId: target.id,
       authMode: input.authMode,
       restartAfterLogin: input.restartAfterLogin,
-      message: `正在准备「${target.nickname}」的隔离环境变量与独立钥匙串...`,
+      message: m.preparingEnvWithKeychain(target.nickname),
     };
     broadcastState();
 
@@ -745,13 +829,13 @@ async function startLoginFlow(input: LoginStartInput): Promise<void> {
     workflowState = {
       ...workflowState,
       phase: 'probing',
-      message: `正在通过 agy acp 校验「${target.nickname}」的隔离会话状态...`,
+      message: m.probingSession(target.nickname),
     };
     broadcastState();
 
     const status = await probeAccountInternal(target, agyPath, settings);
     if (!status.authenticated) {
-      throw new Error('ACP 校验显示该槽位仍未登录，请重试授权');
+      throw new Error(m.sessionStillUnauthenticated);
     }
 
     const latestTarget = store.getAccount(target.id) ?? target;
@@ -769,8 +853,8 @@ async function startLoginFlow(input: LoginStartInput): Promise<void> {
       authMode: input.authMode,
       restartAfterLogin: input.restartAfterLogin,
       message: input.restartAfterLogin
-        ? `「${latestTarget.nickname}」${latestTarget.emailHint ? ` (${latestTarget.emailHint})` : ''} 已完成 ACP 登录，并以隔离环境重启 Antigravity（后续切换免重登）${hookWarning}`
-        : `「${latestTarget.nickname}」${latestTarget.emailHint ? ` (${latestTarget.emailHint})` : ''} 已完成 ACP 登录并缓存于独立环境，随时可一键免重登切换`,
+        ? m.loginSuccessRestarted(latestTarget.nickname, latestTarget.emailHint, hookWarning)
+        : m.loginSuccessCached(latestTarget.nickname, latestTarget.emailHint),
     };
     broadcastState();
   } catch (err) {
@@ -781,7 +865,7 @@ async function startLoginFlow(input: LoginStartInput): Promise<void> {
         phase: 'cancelled',
         targetAccountId: target.id,
         authMode: input.authMode,
-        message: '已取消 ACP 登录流程',
+        message: m.loginCancelled,
       };
     } else {
       workflowState = {
@@ -789,7 +873,7 @@ async function startLoginFlow(input: LoginStartInput): Promise<void> {
         phase: 'error',
         targetAccountId: target.id,
         authMode: input.authMode,
-        message: 'ACP 登录过程中出现错误',
+        message: m.loginErrorTitle,
         error: msg,
       };
     }
@@ -801,8 +885,10 @@ async function startLoginFlow(input: LoginStartInput): Promise<void> {
 }
 
 async function startQuickAddAccount(options?: { restartAfterLogin?: boolean }): Promise<void> {
+  const lang = getResolvedLanguage();
+  const m = getMessages(lang).main;
   if (isWorkflowRunning()) {
-    throw new Error('当前有操作正在进行中，请稍候或取消后再试');
+    throw new Error(m.operationInProgress);
   }
 
   const settings = store.getSettings();
@@ -813,20 +899,23 @@ async function startQuickAddAccount(options?: { restartAfterLogin?: boolean }): 
       phase: 'error',
       authMode: 'oauth-personal',
       autoCreatedAccount: true,
-      message: '一键添加账号失败',
-      error: '未找到官方 agy CLI 可执行文件，请在设置中检查路径。',
+      message: m.quickAddFailedTitle,
+      error: m.agyNotFoundDetail,
     };
     broadcastState();
     return;
   }
 
-  const defaults = generateNextAccountDefaults(store.listAccounts());
-  const created = store.upsertAccount({
-    nickname: defaults.nickname,
-    color: defaults.color,
-    isolationMode: 'isolated',
-    preferredAuthMode: 'oauth-personal',
-  });
+  const defaults = generateNextAccountDefaults(store.listAccounts(), lang);
+  const created = store.upsertAccount(
+    {
+      nickname: defaults.nickname,
+      color: defaults.color,
+      isolationMode: 'isolated',
+      preferredAuthMode: 'oauth-personal',
+    },
+    lang,
+  );
 
   const previewBuilt = buildProfileEnv(created, { profilesRootDir: settings.profilesRootDir });
   sessionStatuses[created.id] = {
@@ -849,7 +938,7 @@ async function startQuickAddAccount(options?: { restartAfterLogin?: boolean }): 
       authMode: 'oauth-personal',
       restartAfterLogin: Boolean(options?.restartAfterLogin),
       autoCreatedAccount: true,
-      message: `已自动创建隔离槽位「${created.nickname}」，正在初始化独立环境并拉起浏览器...`,
+      message: m.quickAddPreparing(created.nickname),
     };
     broadcastState();
 
@@ -880,13 +969,13 @@ async function startQuickAddAccount(options?: { restartAfterLogin?: boolean }): 
     workflowState = {
       ...workflowState,
       phase: 'probing',
-      message: `正在通过 agy acp 校验「${created.nickname}」的隔离会话状态...`,
+      message: m.probingSession(created.nickname),
     };
     broadcastState();
 
     const status = await probeAccountInternal(created, agyPath, settings);
     if (!status.authenticated) {
-      throw new Error('ACP 校验显示该槽位仍未登录，请重试授权');
+      throw new Error(m.sessionStillUnauthenticated);
     }
 
     const latestCreated = store.getAccount(created.id) ?? created;
@@ -905,10 +994,10 @@ async function startQuickAddAccount(options?: { restartAfterLogin?: boolean }): 
       restartAfterLogin: Boolean(options?.restartAfterLogin),
       autoCreatedAccount: true,
       message: options?.restartAfterLogin
-        ? `「${latestCreated.nickname}」${latestCreated.emailHint ? ` (${latestCreated.emailHint})` : ''} 已完成 ACP 登录并重启 Antigravity（后续切换免重登）${hookWarning}`
+        ? m.quickAddSuccessRestarted(latestCreated.nickname, latestCreated.emailHint, hookWarning)
         : latestCreated.emailHint
-          ? `已自动识别邮箱 ${latestCreated.emailHint} 并保存至「${latestCreated.nickname}」独立隔离环境`
-          : `「${latestCreated.nickname}」已完成浏览器 ACP 登录并保存至独立隔离环境`,
+          ? m.quickAddSuccessEmail(latestCreated.emailHint, latestCreated.nickname)
+          : m.quickAddSuccessGeneric(latestCreated.nickname),
     };
     broadcastState();
   } catch (err) {
@@ -934,7 +1023,7 @@ async function startQuickAddAccount(options?: { restartAfterLogin?: boolean }): 
         phase: 'cancelled',
         authMode: 'oauth-personal',
         autoCreatedAccount: true,
-        message: '已取消本次一键添加账号',
+        message: m.quickAddCancelled,
       };
     } else {
       workflowState = {
@@ -942,7 +1031,7 @@ async function startQuickAddAccount(options?: { restartAfterLogin?: boolean }): 
         phase: 'error',
         authMode: 'oauth-personal',
         autoCreatedAccount: true,
-        message: '一键添加账号未完成',
+        message: m.quickAddErrorTitle,
         error: msg,
       };
     }
@@ -954,13 +1043,14 @@ async function startQuickAddAccount(options?: { restartAfterLogin?: boolean }): 
 }
 
 async function startSwitchAndRestart(input: SwitchStartInput): Promise<void> {
+  const m = getMessages(getResolvedLanguage()).main;
   if (isWorkflowRunning()) {
-    throw new Error('当前有操作正在进行中，请稍候或取消后再试');
+    throw new Error(m.operationInProgress);
   }
 
   const target = store.getAccount(input.accountId);
   if (!target) {
-    throw new Error('目标账号槽位不存在');
+    throw new Error(m.accountNotFound);
   }
 
   const settings = store.getSettings();
@@ -970,8 +1060,8 @@ async function startSwitchAndRestart(input: SwitchStartInput): Promise<void> {
       kind: 'switch',
       phase: 'error',
       targetAccountId: target.id,
-      message: '切换失败',
-      error: '未找到官方 agy CLI 可执行文件',
+      message: m.switchFailedTitle,
+      error: m.agyCliNotFound,
     };
     broadcastState();
     return;
@@ -988,7 +1078,7 @@ async function startSwitchAndRestart(input: SwitchStartInput): Promise<void> {
       targetAccountId: target.id,
       authMode,
       restartAfterLogin: true,
-      message: `正在准备「${target.nickname}」的隔离环境变量...`,
+      message: m.preparingSwitchEnv(target.nickname),
     };
     broadcastState();
 
@@ -1004,7 +1094,7 @@ async function startSwitchAndRestart(input: SwitchStartInput): Promise<void> {
     workflowState = {
       ...workflowState,
       phase: 'probing',
-      message: `正在检查「${target.nickname}」是否已存在可复用的 ACP 会话...`,
+      message: m.checkingExistingSession(target.nickname),
     };
     broadcastState();
 
@@ -1019,12 +1109,12 @@ async function startSwitchAndRestart(input: SwitchStartInput): Promise<void> {
       workflowState = {
         ...workflowState,
         phase: 'probing',
-        message: `正在校验「${target.nickname}」的全新 ACP 会话...`,
+        message: m.verifyingFreshSession(target.nickname),
       };
       broadcastState();
       status = await probeAccountInternal(target, agyPath, settings);
       if (!status.authenticated) {
-        throw new Error('ACP 登录完成但会话校验仍未通过，请重试');
+        throw new Error(m.freshSessionUnauthenticated);
       }
     }
 
@@ -1042,7 +1132,7 @@ async function startSwitchAndRestart(input: SwitchStartInput): Promise<void> {
       phase: 'done',
       targetAccountId: latestTarget.id,
       authMode,
-      message: `已成功切换到「${latestTarget.nickname}」${latestTarget.emailHint ? ` (${latestTarget.emailHint})` : ''} 并重启 Antigravity${hookWarning}`,
+      message: m.switchSuccess(latestTarget.nickname, latestTarget.emailHint, hookWarning),
     };
     broadcastState();
   } catch (err) {
@@ -1052,14 +1142,14 @@ async function startSwitchAndRestart(input: SwitchStartInput): Promise<void> {
         kind: 'switch',
         phase: 'cancelled',
         targetAccountId: target.id,
-        message: '已取消账号切换',
+        message: m.switchCancelled,
       };
     } else {
       workflowState = {
         kind: 'switch',
         phase: 'error',
         targetAccountId: target.id,
-        message: '切换并重启 Antigravity 失败',
+        message: m.switchErrorTitle,
         error: msg,
       };
     }
@@ -1071,12 +1161,13 @@ async function startSwitchAndRestart(input: SwitchStartInput): Promise<void> {
 }
 
 async function restartActiveApp(): Promise<void> {
+  const m = getMessages(getResolvedLanguage()).main;
   if (isWorkflowRunning()) {
-    throw new Error('当前有操作正在进行中');
+    throw new Error(m.busyShort);
   }
   const activeId = store.getActiveAccountId();
   if (!activeId) {
-    throw new Error('请先选择或切换到一个账号槽位');
+    throw new Error(m.selectSlotFirst);
   }
   await startSwitchAndRestart({ accountId: activeId });
 }
@@ -1088,6 +1179,8 @@ async function checkAndAutoUpdate(options?: {
     return getSnapshotState();
   }
 
+  const lang = getResolvedLanguage();
+  const m = getMessages(lang).main;
   const currentVersion = app.getVersion();
   const auditId = crypto.randomUUID();
   const startedAt = Date.now();
@@ -1096,7 +1189,7 @@ async function checkAndAutoUpdate(options?: {
     phase: 'checking',
     currentVersion,
     releaseUrl: RELEASES_PAGE_URL,
-    message: '正在检查 GitHub 最新版本...',
+    message: m.checkingUpdate,
   };
   recordAudit({
     id: auditId,
@@ -1108,7 +1201,7 @@ async function checkAndAutoUpdate(options?: {
   });
 
   try {
-    const check = await checkGitHubLatestRelease({ currentVersion });
+    const check = await checkGitHubLatestRelease({ currentVersion, lang });
     const checkedAt = new Date().toISOString();
 
     if (!check.hasUpdate) {
@@ -1118,7 +1211,7 @@ async function checkAndAutoUpdate(options?: {
         latestVersion: check.latestVersion,
         releaseUrl: check.releaseUrl,
         checkedAt,
-        message: `当前已是最新版本 v${check.currentVersion}`,
+        message: m.upToDate(check.currentVersion),
       };
       recordAudit({
         id: auditId,
@@ -1145,8 +1238,8 @@ async function checkAndAutoUpdate(options?: {
 
     if (process.platform !== 'darwin') {
       const assetHint = check.zipAsset
-        ? `当前系统 (${process.platform}) 支持从 GitHub Releases 下载安装包：${check.zipAsset.name}`
-        : '请前往 GitHub Releases 页面下载对应系统的新版本安装包';
+        ? m.updateAvailableNonMacAsset(process.platform, check.zipAsset.name)
+        : m.updateAvailableNonMacPage;
       updateState = {
         phase: 'available',
         currentVersion: check.currentVersion,
@@ -1155,7 +1248,7 @@ async function checkAndAutoUpdate(options?: {
         releaseNotes: check.releaseNotes,
         assetName: check.zipAsset?.name,
         checkedAt,
-        message: `发现新版本 v${check.latestVersion}（${assetHint}）`,
+        message: m.updateAvailableBanner(check.latestVersion, assetHint),
       };
       broadcastState();
       return getSnapshotState();
@@ -1164,10 +1257,10 @@ async function checkAndAutoUpdate(options?: {
     const targetAppPath = resolveCurrentAppBundlePath();
     if (options?.autoInstall === false || !targetAppPath || !check.zipAsset) {
       const reasonHint = !targetAppPath
-        ? '当前为开发模式运行，请前往 Releases 页面下载安装包'
+        ? m.devModeUpdateHint
         : !check.zipAsset
-          ? '该版本未包含 macOS .zip 自动更新包，请前往 Releases 页面手动下载'
-          : '点击前往下载或启动更新';
+          ? m.missingMacZipHint
+          : m.clickDownloadHint;
       updateState = {
         phase: 'available',
         currentVersion: check.currentVersion,
@@ -1176,7 +1269,7 @@ async function checkAndAutoUpdate(options?: {
         releaseNotes: check.releaseNotes,
         assetName: check.zipAsset?.name,
         checkedAt,
-        message: `发现新版本 v${check.latestVersion}（${reasonHint}）`,
+        message: m.updateAvailableBanner(check.latestVersion, reasonHint),
       };
       broadcastState();
       return getSnapshotState();
@@ -1187,6 +1280,7 @@ async function checkAndAutoUpdate(options?: {
       assetName: check.zipAsset.name,
       sha256Url: check.sha256Asset?.browser_download_url,
       targetAppPath,
+      lang,
       onStage: (phase, message, progressPercent) => {
         updateState = {
           phase,
@@ -1211,7 +1305,7 @@ async function checkAndAutoUpdate(options?: {
       assetName: check.zipAsset.name,
       progressPercent: 100,
       checkedAt,
-      message: `v${check.latestVersion} 下载校验完成，正在自动安装并重启...`,
+      message: m.updateInstalledRestarting(check.latestVersion),
     };
     broadcastState();
 
@@ -1228,7 +1322,7 @@ async function checkAndAutoUpdate(options?: {
       currentVersion,
       releaseUrl: RELEASES_PAGE_URL,
       checkedAt: new Date().toISOString(),
-      message: `检查或更新失败：${msg}`,
+      message: m.updateFailed(msg),
       error: msg,
     };
     recordAudit({
@@ -1246,14 +1340,15 @@ async function checkAndAutoUpdate(options?: {
 }
 
 async function logoutAccount(accountId: string): Promise<AppStateSnapshot> {
+  const m = getMessages(getResolvedLanguage()).main;
   const target = store.getAccount(accountId);
   if (!target) {
-    throw new Error('目标账号槽位不存在');
+    throw new Error(m.accountNotFound);
   }
   const settings = store.getSettings();
   const agyPath = resolveAgyBinary(settings.agyPathOverride);
   if (!agyPath) {
-    throw new Error('未找到官方 agy CLI 可执行文件');
+    throw new Error(m.agyCliNotFound);
   }
 
   const built = buildProfileEnv(target, { profilesRootDir: settings.profilesRootDir });
@@ -1390,7 +1485,7 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('account:save', async (_evt, input: AccountSaveInput) => {
     const isEditingExisting = Boolean(input.id && sessionStatuses[input.id]);
-    const saved = store.upsertAccount(input);
+    const saved = store.upsertAccount(input, getResolvedLanguage());
     const settings = store.getSettings();
     const built =
       saved.isolationMode === 'isolated'
@@ -1517,7 +1612,7 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('acp:submitCode', async (_evt, code: string) => {
     if (!activeTerminalSession) {
-      throw new Error('当前没有等待授权码的终端登录会话');
+      throw new Error(getMessages(getResolvedLanguage()).main.noTerminalSession);
     }
     activeTerminalSession.submitCode(code);
   });
@@ -1584,14 +1679,15 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('shell:openExternal', async (_evt, rawUrl: string) => {
+    const m = getMessages(getResolvedLanguage()).main;
     let parsed: URL;
     try {
       parsed = new URL(rawUrl);
     } catch {
-      throw new Error('无效的 URL');
+      throw new Error(m.invalidUrl);
     }
     if (parsed.protocol !== 'https:') {
-      throw new Error('安全限制：仅允许打开 HTTPS 链接');
+      throw new Error(m.httpsOnlyError);
     }
     await shell.openExternal(parsed.toString());
   });

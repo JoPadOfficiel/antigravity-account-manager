@@ -1,5 +1,6 @@
 import { ExternalLink, Globe, Plus, ShieldCheck, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { detectLanguageFromLocale, getMessages } from '../shared/i18n';
 import type {
   AccountProfile,
   AccountSaveInput,
@@ -39,11 +40,19 @@ export default function App() {
     };
   }, []);
 
+  const browserLocale = typeof navigator !== 'undefined' ? navigator.language : 'en-US';
+  const lang = state?.resolvedLanguage ?? detectLanguageFromLocale(browserLocale);
+  const t = getMessages(lang);
+
+  useEffect(() => {
+    document.documentElement.lang = lang;
+  }, [lang]);
+
   if (!state) {
     return (
       <div className="app-shell" style={{ display: 'grid', placeItems: 'center' }}>
         <div style={{ color: 'var(--text-muted)', fontSize: '14px' }}>
-          正在初始化 Antigravity Account Manager...
+          {t.app.initializing}
         </div>
       </div>
     );
@@ -70,16 +79,12 @@ export default function App() {
 
   const handleDeleteAccount = async (account: AccountProfile) => {
     if (account.isolationMode === 'isolated') {
-      const ok = window.confirm(
-        `确定删除账号槽位「${account.nickname}」并清理其独立环境变量目录吗？`,
-      );
+      const ok = window.confirm(t.app.confirmDeleteIsolated(account.nickname));
       if (!ok) return;
       const next = await window.accountManager.deleteAccount(account.id, true);
       setState(next);
     } else {
-      const ok = window.confirm(
-        `确定移除系统默认环境槽位「${account.nickname}」吗？（不会影响你的真实主目录数据）`,
-      );
+      const ok = window.confirm(t.app.confirmDeleteSystem(account.nickname));
       if (!ok) return;
       const next = await window.accountManager.deleteAccount(account.id, false);
       setState(next);
@@ -87,9 +92,7 @@ export default function App() {
   };
 
   const handleLogoutAccount = async (account: AccountProfile) => {
-    const ok = window.confirm(
-      `确定仅登出槽位「${account.nickname}」的 agy acp 会话吗？（不会影响其他隔离槽位）`,
-    );
+    const ok = window.confirm(t.app.confirmLogout(account.nickname));
     if (!ok) return;
     const next = await window.accountManager.logoutAccount(account.id);
     setState(next);
@@ -127,6 +130,7 @@ export default function App() {
   return (
     <div className="app-shell" data-platform={state.runtimeInfo?.platform ?? ''}>
       <Header
+        lang={lang}
         activeTab={activeTab}
         onTabChange={setActiveTab}
         runtimeInfo={state.runtimeInfo}
@@ -193,7 +197,7 @@ export default function App() {
                       }
                     >
                       <ExternalLink size={12} />
-                      前往 Releases
+                      {t.app.openReleases}
                     </button>
                   )}
                 {state.updateState.phase !== 'checking' &&
@@ -203,7 +207,7 @@ export default function App() {
                     <button
                       type="button"
                       className="btn icon-btn"
-                      title="关闭提示"
+                      title={t.app.dismissNotice}
                       onClick={() =>
                         void window.accountManager.dismissUpdateNotice().then(setState)
                       }
@@ -218,6 +222,7 @@ export default function App() {
         {activeTab === 'dashboard' && (
           <div className="container">
             <ActiveBanner
+              lang={lang}
               runtimeInfo={state.runtimeInfo}
               appStatus={state.appStatus}
               activeAccount={activeAccount}
@@ -236,11 +241,8 @@ export default function App() {
 
             <div className="section-header">
               <div>
-                <h2 className="section-title">环境变量隔离账号槽位 ({state.accounts.length})</h2>
-                <div className="section-subtitle">
-                  点击「一键添加账号」直接跳转浏览器完成 <code>agy acp</code> 登录；切换账号时退出并重启
-                  Antigravity，默认保留全部共享的历史会话与项目，无需重新登录。
-                </div>
+                <h2 className="section-title">{t.app.sectionTitle(state.accounts.length)}</h2>
+                <div className="section-subtitle">{t.app.sectionSubtitle}</div>
               </div>
               <div className="action-group">
                 <button
@@ -252,7 +254,7 @@ export default function App() {
                   }
                 >
                   <Globe size={14} />
-                  一键添加账号（浏览器认证）
+                  {t.app.quickAddBtn}
                 </button>
                 <button
                   type="button"
@@ -261,7 +263,7 @@ export default function App() {
                   onClick={() => setFormModal({ open: true, defaultIsolationMode: 'isolated' })}
                 >
                   <Plus size={14} />
-                  自定义槽位...
+                  {t.app.customSlotBtn}
                 </button>
               </div>
             </div>
@@ -270,7 +272,7 @@ export default function App() {
               <section className="card" style={{ padding: '28px', textAlign: 'center' }}>
                 <ShieldCheck size={30} style={{ color: 'var(--accent)', marginBottom: '10px' }} />
                 <div style={{ fontSize: '15px', fontWeight: 650, marginBottom: '6px' }}>
-                  开始配置你的多账号免重登环境
+                  {t.app.emptyTitle}
                 </div>
                 <div
                   style={{
@@ -281,9 +283,11 @@ export default function App() {
                     lineHeight: 1.6,
                   }}
                 >
-                  点击下方「一键添加账号」即可自动创建独立隔离环境（<code>HOME</code> /{' '}
-                  <code>APPDATA</code>）并直接拉起浏览器完成 <code>agy acp</code> 认证；
-                  也可将当前系统已登录环境纳管为第 1 个槽位。
+                  {t.app.emptyDescPrefix}
+                  <code>HOME</code> / <code>APPDATA</code>
+                  {t.app.emptyDescMiddle}
+                  <code>agy acp</code>
+                  {t.app.emptyDescSuffix}
                 </div>
                 <div className="action-group" style={{ justifyContent: 'center' }}>
                   <button
@@ -295,7 +299,7 @@ export default function App() {
                     }
                   >
                     <Globe size={14} />
-                    一键添加账号（直接跳转浏览器认证）
+                    {t.app.emptyQuickAddBtn}
                   </button>
                   <button
                     type="button"
@@ -303,7 +307,7 @@ export default function App() {
                     disabled={isBusy}
                     onClick={() => setFormModal({ open: true, defaultIsolationMode: 'system' })}
                   >
-                    纳管系统默认环境为槽位 1
+                    {t.app.emptySystemSlotBtn}
                   </button>
                 </div>
               </section>
@@ -312,6 +316,7 @@ export default function App() {
                 {state.accounts.map((account) => (
                   <AccountCard
                     key={account.id}
+                    lang={lang}
                     account={account}
                     isActive={account.id === state.activeAccountId}
                     isActuallyRunning={
@@ -348,6 +353,8 @@ export default function App() {
 
         {activeTab === 'settings' && (
           <SettingsView
+            lang={lang}
+            systemLocale={state.systemLocale || browserLocale}
             settings={state.settings}
             runtimeInfo={state.runtimeInfo}
             updateState={state.updateState}
@@ -367,6 +374,7 @@ export default function App() {
 
         {activeTab === 'audit' && (
           <AuditLogView
+            lang={lang}
             entries={state.auditLog}
             onClear={() => void window.accountManager.clearAuditLog().then(setState)}
           />
@@ -375,6 +383,7 @@ export default function App() {
 
       {formModal.open && (
         <AccountFormModal
+          lang={lang}
           initial={formModal.editing}
           defaultAuthMode={state.settings.defaultAuthMode}
           hasSystemSlot={hasSystemSlot}
@@ -385,6 +394,7 @@ export default function App() {
       )}
 
       <WorkflowModal
+        lang={lang}
         workflowState={state.workflowState}
         targetAccount={targetAccount}
         onSubmitCode={(code) => window.accountManager.submitAuthCode(code)}

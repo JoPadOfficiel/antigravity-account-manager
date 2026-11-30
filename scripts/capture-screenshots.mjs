@@ -74,6 +74,7 @@ function buildDemoSnapshot(overrides = {}) {
     autoRestoreActiveAccount: true,
     showTrayAccount: false,
     theme: 'dark',
+    language: 'zh-CN',
   };
 
   const profileHome2 = '/Users/developer/.antigravity-accounts/profiles/8f4a92c1-3b7e-4d12-9a50-6c18e2f09b34';
@@ -229,11 +230,13 @@ function buildDemoSnapshot(overrides = {}) {
     },
     updateState: {
       phase: 'idle',
-      currentVersion: '1.1.0',
+      currentVersion: '1.2.0',
       releaseUrl: 'https://github.com/feiyuggg/antigravity-account-manager/releases',
       message: '',
     },
     isRefreshing: false,
+    resolvedLanguage: 'zh-CN',
+    systemLocale: 'zh-CN',
     ...overrides,
   };
 }

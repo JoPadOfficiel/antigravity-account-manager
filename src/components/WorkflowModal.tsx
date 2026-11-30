@@ -1,8 +1,10 @@
 import { Check, Copy, ExternalLink, Loader2, Power, Send, X } from 'lucide-react';
 import { FormEvent, useEffect, useState } from 'react';
-import type { AccountProfile, WorkflowState } from '../../shared/types';
+import { getMessages } from '../../shared/i18n';
+import type { AccountProfile, ResolvedLanguage, WorkflowState } from '../../shared/types';
 
 interface WorkflowModalProps {
+  lang: ResolvedLanguage;
   workflowState: WorkflowState;
   targetAccount?: AccountProfile;
   onSubmitCode: (code: string) => Promise<void>;
@@ -35,6 +37,7 @@ function getStepState(currentPhase: WorkflowState['phase'], targetPhase: string)
 }
 
 export function WorkflowModal({
+  lang,
   workflowState,
   targetAccount,
   onSubmitCode,
@@ -43,6 +46,7 @@ export function WorkflowModal({
   onQuickAddFinish,
   onCancelOrClose,
 }: WorkflowModalProps) {
+  const w = getMessages(lang).workflow;
   const [code, setCode] = useState('');
   const [copied, setCopied] = useState(false);
   const [submittingCode, setSubmittingCode] = useState(false);
@@ -75,10 +79,10 @@ export function WorkflowModal({
 
   const modalTitle =
     workflowState.kind === 'quick_add'
-      ? '一键添加账号（ACP 浏览器认证）'
+      ? w.titleQuickAdd
       : workflowState.kind === 'login'
-        ? 'ACP 隔离环境登录'
-        : '切换账号并重启 Antigravity';
+        ? w.titleLogin
+        : w.titleSwitch;
 
   const handleCopy = async () => {
     if (!workflowState.detectedUrl) return;
@@ -122,7 +126,7 @@ export function WorkflowModal({
         <div className="modal-header">
           <h3 className="modal-title">
             {modalTitle}
-            {targetAccount ? `：${targetAccount.nickname}` : ''}
+            {targetAccount ? (lang === 'zh-CN' ? `：${targetAccount.nickname}` : `: ${targetAccount.nickname}`) : ''}
           </h3>
           <button
             type="button"
@@ -136,18 +140,18 @@ export function WorkflowModal({
 
         <div className="stepper">
           <div className={`step-pill ${getStepState(workflowState.phase, 'preparing_env')}`}>
-            <span>1. 准备隔离环境</span>
+            <span>{w.step1}</span>
           </div>
           <div className={`step-pill ${getStepState(workflowState.phase, 'probing')}`}>
-            <span>2. ACP 会话检测/授权</span>
+            <span>{w.step2}</span>
           </div>
           {workflowState.restartAfterLogin !== false && (
             <>
               <div className={`step-pill ${getStepState(workflowState.phase, 'quitting_app')}`}>
-                <span>3. 退出 Antigravity</span>
+                <span>{w.step3}</span>
               </div>
               <div className={`step-pill ${getStepState(workflowState.phase, 'launching_app')}`}>
-                <span>4. 注入环境重启</span>
+                <span>{w.step4}</span>
               </div>
             </>
           )}
@@ -170,7 +174,10 @@ export function WorkflowModal({
 
         {workflowState.error && (
           <div className="notice-banner warn">
-            <span>错误详情：{workflowState.error}</span>
+            <span>
+              {w.errorPrefix}
+              {workflowState.error}
+            </span>
           </div>
         )}
 
@@ -181,9 +188,7 @@ export function WorkflowModal({
                 className="card"
                 style={{ padding: '12px', display: 'flex', flexDirection: 'column', gap: '8px' }}
               >
-                <div style={{ fontSize: '12px', fontWeight: 600 }}>
-                  官方 `agy acp --login` 授权链接（建议复制到对应 Google 账号的 Chrome Profile 打开）：
-                </div>
+                <div style={{ fontSize: '12px', fontWeight: 600 }}>{w.terminalTitle}</div>
                 <div
                   className="mono"
                   style={{
@@ -201,7 +206,7 @@ export function WorkflowModal({
                     onClick={() => void handleCopy()}
                   >
                     {copied ? <Check size={12} /> : <Copy size={12} />}
-                    {copied ? '已复制链接' : '复制授权链接'}
+                    {copied ? w.copiedUrl : w.copyUrl}
                   </button>
                   <button
                     type="button"
@@ -209,7 +214,7 @@ export function WorkflowModal({
                     onClick={() => void onOpenUrl(workflowState.detectedUrl!)}
                   >
                     <ExternalLink size={12} />
-                    默认浏览器打开
+                    {w.openInBrowser}
                   </button>
                 </div>
               </div>
@@ -222,7 +227,7 @@ export function WorkflowModal({
             <form onSubmit={handleSubmitCode} style={{ display: 'flex', gap: '8px' }}>
               <input
                 className="input mono"
-                placeholder="在此粘贴浏览器返回的授权码（Code）"
+                placeholder={w.codePlaceholder}
                 value={code}
                 onChange={(e) => setCode(e.target.value)}
                 autoFocus
@@ -233,7 +238,7 @@ export function WorkflowModal({
                 disabled={submittingCode || !code.trim()}
               >
                 <Send size={13} />
-                {submittingCode ? '提交中' : '提交'}
+                {submittingCode ? w.submitting : w.submit}
               </button>
             </form>
             {submitErr && (
@@ -247,14 +252,12 @@ export function WorkflowModal({
         {workflowState.phase === 'awaiting_auth' && workflowState.authMode !== 'terminal-login' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
             <div style={{ fontSize: '12.5px', color: 'var(--text-secondary)', lineHeight: 1.55 }}>
-              官方 <code>agy acp</code> 已触发默认浏览器打开 Google 登录授权页。
-              {targetAccount?.emailHint ? (
-                <>
-                  请在浏览器中选择账号 <strong>{targetAccount.emailHint}</strong> 完成授权。
-                </>
-              ) : (
-                '请在浏览器中选择你要添加的 Google 账号并确认授权，完成后此窗口将自动继续。'
-              )}
+              {w.browserAuthDescPrefix}
+              <code>agy acp</code>
+              {w.browserAuthDescMiddle}
+              {targetAccount?.emailHint
+                ? w.browserAuthDescWithEmail(targetAccount.emailHint)
+                : w.browserAuthDescNoEmail}
             </div>
 
             {workflowState.detectedUrl && (
@@ -265,7 +268,7 @@ export function WorkflowModal({
                   onClick={() => void onOpenUrl(workflowState.detectedUrl!)}
                 >
                   <ExternalLink size={12} />
-                  未弹出浏览器？点此重新打开
+                  {w.reopenBrowserBtn}
                 </button>
                 <button
                   type="button"
@@ -273,7 +276,7 @@ export function WorkflowModal({
                   onClick={() => void handleCopy()}
                 >
                   {copied ? <Check size={12} /> : <Copy size={12} />}
-                  {copied ? '已复制链接' : '复制登录链接'}
+                  {copied ? w.copiedUrl : w.copyLoginUrl}
                 </button>
               </div>
             )}
@@ -287,28 +290,28 @@ export function WorkflowModal({
           >
             <div style={{ fontSize: '12.5px', fontWeight: 650 }}>
               {targetAccount.emailHint
-                ? `已自动识别登录邮箱：${targetAccount.emailHint}`
-                : '可选：为刚登录的账号设置显示备注（不影响实际会话）'}
+                ? w.quickDetectedEmail(targetAccount.emailHint)
+                : w.quickOptionalNote}
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
               <div className="form-field">
-                <label htmlFor="quick-nickname">槽位名称</label>
+                <label htmlFor="quick-nickname">{w.quickNicknameLabel}</label>
                 <input
                   id="quick-nickname"
                   className="input"
                   value={quickNickname}
                   onChange={(e) => setQuickNickname(e.target.value)}
-                  placeholder="例如：主力工作号"
+                  placeholder={w.quickNicknamePlaceholder}
                 />
               </div>
               <div className="form-field">
-                <label htmlFor="quick-email">邮箱提示（可选）</label>
+                <label htmlFor="quick-email">{w.quickEmailLabel}</label>
                 <input
                   id="quick-email"
                   className="input"
                   value={quickEmailHint}
                   onChange={(e) => setQuickEmailHint(e.target.value)}
-                  placeholder="例如：user@gmail.com"
+                  placeholder={w.quickEmailPlaceholder}
                 />
               </div>
             </div>
@@ -324,7 +327,7 @@ export function WorkflowModal({
                 disabled={finishingQuickAdd}
                 onClick={() => void handleQuickFinishClick(false)}
               >
-                完成保存（稍后切换）
+                {w.quickDoneLater}
               </button>
               <button
                 type="button"
@@ -333,7 +336,7 @@ export function WorkflowModal({
                 onClick={() => void handleQuickFinishClick(true)}
               >
                 <Power size={13} />
-                立即切换并重启 Antigravity
+                {w.quickDoneSwitch}
               </button>
             </>
           ) : (
@@ -342,7 +345,7 @@ export function WorkflowModal({
               className={`btn ${isTerminalFinished ? 'btn-primary' : ''}`}
               onClick={() => void onCancelOrClose()}
             >
-              {isTerminalFinished ? '完成' : '取消操作'}
+              {isTerminalFinished ? w.doneBtn : w.cancelBtn}
             </button>
           )}
         </div>

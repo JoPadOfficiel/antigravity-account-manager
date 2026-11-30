@@ -2,6 +2,9 @@ export type AuthMode = 'terminal-login' | 'oauth-personal' | 'oauth-business';
 
 export type IsolationMode = 'isolated' | 'system';
 
+export type LanguageSetting = 'auto' | 'zh-CN' | 'en';
+export type ResolvedLanguage = 'zh-CN' | 'en';
+
 export interface AccountProfile {
   id: string;
   nickname: string;
@@ -108,6 +111,7 @@ export interface AppSettings {
   autoRestoreActiveAccount: boolean;
   showTrayAccount: boolean;
   theme: 'system' | 'dark' | 'light';
+  language: LanguageSetting;
 }
 
 export type WorkflowKind = 'idle' | 'switch' | 'login' | 'quick_add' | 'logout';
@@ -148,6 +152,8 @@ export interface AppStateSnapshot {
   workflowState: WorkflowState;
   updateState: UpdateState;
   isRefreshing: boolean;
+  resolvedLanguage: ResolvedLanguage;
+  systemLocale: string;
 }
 
 export interface AccountSaveInput {

@@ -1,10 +1,12 @@
 import { X } from 'lucide-react';
 import { FormEvent, useState } from 'react';
+import { getMessages } from '../../shared/i18n';
 import type {
   AccountProfile,
   AccountSaveInput,
   AuthMode,
   IsolationMode,
+  ResolvedLanguage,
 } from '../../shared/types';
 
 const PRESET_COLORS = [
@@ -18,6 +20,7 @@ const PRESET_COLORS = [
 ];
 
 interface AccountFormModalProps {
+  lang: ResolvedLanguage;
   initial?: AccountProfile;
   defaultAuthMode: AuthMode;
   hasSystemSlot: boolean;
@@ -27,6 +30,7 @@ interface AccountFormModalProps {
 }
 
 export function AccountFormModal({
+  lang,
   initial,
   defaultAuthMode,
   hasSystemSlot,
@@ -34,6 +38,7 @@ export function AccountFormModal({
   onClose,
   onSave,
 }: AccountFormModalProps) {
+  const f = getMessages(lang).form;
   const [nickname, setNickname] = useState(initial?.nickname ?? '');
   const [emailHint, setEmailHint] = useState(initial?.emailHint ?? '');
   const [note, setNote] = useState(initial?.note ?? '');
@@ -50,7 +55,7 @@ export function AccountFormModal({
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!nickname.trim()) {
-      setError('请输入账号槽位名称');
+      setError(f.validationNameRequired);
       return;
     }
     setSubmitting(true);
@@ -77,7 +82,7 @@ export function AccountFormModal({
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-panel" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
-          <h3 className="modal-title">{initial ? '编辑账号槽位' : '添加 Antigravity 账号槽位'}</h3>
+          <h3 className="modal-title">{initial ? f.titleEdit : f.titleAdd}</h3>
           <button type="button" className="btn icon-btn" onClick={onClose}>
             <X size={15} />
           </button>
@@ -85,11 +90,11 @@ export function AccountFormModal({
 
         <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
           <div className="form-field">
-            <label htmlFor="acc-nickname">槽位名称 *</label>
+            <label htmlFor="acc-nickname">{f.nicknameLabel}</label>
             <input
               id="acc-nickname"
               className="input"
-              placeholder="例如：工作号 / 个人号 A / 备用号 B"
+              placeholder={f.nicknamePlaceholder}
               value={nickname}
               onChange={(e) => setNickname(e.target.value)}
               autoFocus
@@ -97,18 +102,18 @@ export function AccountFormModal({
           </div>
 
           <div className="form-field">
-            <label htmlFor="acc-email">Google 邮箱（留空即可，首次 ACP 登录后将自动识别填入）</label>
+            <label htmlFor="acc-email">{f.emailLabel}</label>
             <input
               id="acc-email"
               className="input"
-              placeholder="留空自动识别，或手动填写如 alice@gmail.com"
+              placeholder={f.emailPlaceholder}
               value={emailHint}
               onChange={(e) => setEmailHint(e.target.value)}
             />
           </div>
 
           <div className="form-field">
-            <label htmlFor="acc-isolation">环境变量隔离模式</label>
+            <label htmlFor="acc-isolation">{f.isolationLabel}</label>
             <select
               id="acc-isolation"
               className="select"
@@ -116,42 +121,34 @@ export function AccountFormModal({
               disabled={Boolean(initial)}
               onChange={(e) => setIsolationMode(e.target.value as IsolationMode)}
             >
-              <option value="isolated">
-                独立环境变量槽位（推荐：独立 HOME / APPDATA / Keychain 隔离环境）
-              </option>
+              <option value="isolated">{f.isolationIsolated}</option>
               <option value="system" disabled={hasSystemSlot && initial?.isolationMode !== 'system'}>
-                系统默认环境（复用当前系统主目录 ~/.gemini 与默认凭据环境）
+                {f.isolationSystem}
               </option>
             </select>
             {initial && (
               <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
-                创建后不可更改隔离模式，以确保环境变量目录稳定。
+                {f.isolationImmutableHint}
               </div>
             )}
           </div>
 
           <div className="form-field">
-            <label htmlFor="acc-auth">首次 `agy acp` 登录方式</label>
+            <label htmlFor="acc-auth">{f.authLabel}</label>
             <select
               id="acc-auth"
               className="select"
               value={preferredAuthMode}
               onChange={(e) => setPreferredAuthMode(e.target.value as AuthMode)}
             >
-              <option value="terminal-login">
-                agy acp --login（推荐多账号：复制链接到对应 Chrome Profile 授权）
-              </option>
-              <option value="oauth-personal">
-                agy acp authenticate: oauth-personal（拉起默认浏览器个人账号授权）
-              </option>
-              <option value="oauth-business">
-                agy acp authenticate: oauth-business（企业 / Google Cloud 账号）
-              </option>
+              <option value="terminal-login">{f.authTerminal}</option>
+              <option value="oauth-personal">{f.authPersonal}</option>
+              <option value="oauth-business">{f.authBusiness}</option>
             </select>
           </div>
 
           <div className="form-field">
-            <label>卡片标识色</label>
+            <label>{f.colorLabel}</label>
             <div className="color-swatches">
               {PRESET_COLORS.map((c) => (
                 <button
@@ -160,19 +157,19 @@ export function AccountFormModal({
                   className={`color-swatch ${color === c ? 'selected' : ''}`}
                   style={{ background: c }}
                   onClick={() => setColor(c)}
-                  aria-label={`选择颜色 ${c}`}
+                  aria-label={f.colorAria(c)}
                 />
               ))}
             </div>
           </div>
 
           <div className="form-field">
-            <label htmlFor="acc-note">备注（可选）</label>
+            <label htmlFor="acc-note">{f.noteLabel}</label>
             <textarea
               id="acc-note"
               className="textarea"
               rows={2}
-              placeholder="例如：主力开发环境 / 对应的 Chrome Profile 名称"
+              placeholder={f.notePlaceholder}
               value={note}
               onChange={(e) => setNote(e.target.value)}
             />
@@ -186,10 +183,10 @@ export function AccountFormModal({
 
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
             <button type="button" className="btn" onClick={onClose}>
-              取消
+              {f.cancel}
             </button>
             <button type="submit" className="btn btn-primary" disabled={submitting}>
-              {submitting ? '准备中...' : '保存槽位'}
+              {submitting ? f.saving : f.save}
             </button>
           </div>
         </form>

@@ -639,10 +639,10 @@ export class TerminalLoginSession {
   submitCode(code: string): void {
     const trimmed = code.trim();
     if (!trimmed) {
-      throw new Error('授权码不能为空');
+      throw new Error('Authorization code cannot be empty');
     }
     if (!this.child || !this.child.stdin.writable) {
-      throw new Error('终端登录进程当前未处于可输入状态');
+      throw new Error('Terminal login process is not accepting input');
     }
     this.child.stdin.write(`${trimmed}\n`);
   }

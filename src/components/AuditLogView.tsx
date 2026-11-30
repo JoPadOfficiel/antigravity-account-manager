@@ -1,20 +1,21 @@
 import { Trash2 } from 'lucide-react';
-import type { AuditEntry } from '../../shared/types';
+import { getMessages } from '../../shared/i18n';
+import type { AuditEntry, ResolvedLanguage } from '../../shared/types';
 
 interface AuditLogViewProps {
+  lang: ResolvedLanguage;
   entries: AuditEntry[];
   onClear: () => void;
 }
 
-export function AuditLogView({ entries, onClear }: AuditLogViewProps) {
+export function AuditLogView({ lang, entries, onClear }: AuditLogViewProps) {
+  const a = getMessages(lang).audit;
   return (
     <div className="container">
       <div className="section-header">
         <div>
-          <h2 className="section-title">ACP 与环境隔离审计日志</h2>
-          <div className="section-subtitle">
-            透明记录每一次 `agy acp` 调用、环境变量初始化与 Antigravity 启停操作，确认无任何额度/凭证接口调用。
-          </div>
+          <h2 className="section-title">{a.title}</h2>
+          <div className="section-subtitle">{a.subtitle}</div>
         </div>
         <button
           type="button"
@@ -23,7 +24,7 @@ export function AuditLogView({ entries, onClear }: AuditLogViewProps) {
           onClick={onClear}
         >
           <Trash2 size={13} />
-          清空日志
+          {a.clearBtn}
         </button>
       </div>
 
@@ -37,25 +38,25 @@ export function AuditLogView({ entries, onClear }: AuditLogViewProps) {
               fontSize: '13px',
             }}
           >
-            暂无操作记录。
+            {a.empty}
           </div>
         ) : (
           <table className="audit-table">
             <thead>
               <tr>
-                <th>时间</th>
-                <th>来源</th>
-                <th>操作</th>
-                <th>状态</th>
-                <th>耗时</th>
-                <th>详情</th>
+                <th>{a.colTime}</th>
+                <th>{a.colSource}</th>
+                <th>{a.colOp}</th>
+                <th>{a.colStatus}</th>
+                <th>{a.colDuration}</th>
+                <th>{a.colDetail}</th>
               </tr>
             </thead>
             <tbody>
               {entries.map((item) => (
                 <tr key={item.id}>
                   <td className="mono" style={{ whiteSpace: 'nowrap' }}>
-                    {new Date(item.timestamp).toLocaleTimeString()}
+                    {new Date(item.timestamp).toLocaleTimeString(lang === 'zh-CN' ? 'zh-CN' : 'en-US')}
                   </td>
                   <td>
                     <span className="chip">{item.source}</span>

@@ -1,7 +1,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { AccountProfile, AccountSaveInput, AppSettings } from '../shared/types';
+import { getMessages } from '../shared/i18n';
+import type { AccountProfile, AccountSaveInput, AppSettings, ResolvedLanguage } from '../shared/types';
 import { DEFAULT_ANTIGRAVITY_APP_PATH } from './antigravityApp';
 import { getDefaultProfilesRootDir } from './envIsolation';
 
@@ -23,20 +24,25 @@ export const ACCOUNT_COLOR_PALETTE = [
 ];
 
 export function isAutoPlaceholderNickname(nickname: string): boolean {
-  return /^账号\s+\d+$/.test(nickname.trim());
+  const trimmed = nickname.trim();
+  return /^账号\s+\d+$/.test(trimmed) || /^Account\s+\d+$/i.test(trimmed);
 }
 
-export function generateNextAccountDefaults(existingAccounts: AccountProfile[]): {
+export function generateNextAccountDefaults(
+  existingAccounts: AccountProfile[],
+  lang: ResolvedLanguage = 'zh-CN',
+): {
   nickname: string;
   color: string;
 } {
+  const prefix = lang === 'en' ? 'Account' : '账号';
   const usedNames = new Set(existingAccounts.map((a) => a.nickname.trim()));
   let index = 1;
-  while (usedNames.has(`账号 ${index}`)) {
+  while (usedNames.has(`${prefix} ${index}`)) {
     index++;
   }
   return {
-    nickname: `账号 ${index}`,
+    nickname: `${prefix} ${index}`,
     color: ACCOUNT_COLOR_PALETTE[existingAccounts.length % ACCOUNT_COLOR_PALETTE.length],
   };
 }
@@ -56,6 +62,7 @@ export function createDefaultSettings(): AppSettings {
     autoRestoreActiveAccount: true,
     showTrayAccount: false,
     theme: 'system',
+    language: 'auto',
   };
 }
 
@@ -157,10 +164,11 @@ export class ProfileStore {
     return { ...this.data.settings };
   }
 
-  upsertAccount(input: AccountSaveInput): AccountProfile {
+  upsertAccount(input: AccountSaveInput, lang: ResolvedLanguage = 'zh-CN'): AccountProfile {
+    const msgs = getMessages(lang).store;
     const nickname = input.nickname.trim();
     if (!nickname) {
-      throw new Error('账号名称不能为空');
+      throw new Error(msgs.emptyNicknameError);
     }
 
     // Only one account can be bound to the shared system default environment
@@ -169,9 +177,7 @@ export class ProfileStore {
         (a) => a.isolationMode === 'system' && a.id !== input.id,
       );
       if (existingSystem) {
-        throw new Error(
-          `已存在系统默认环境账号「${existingSystem.nickname}」，其他账号请使用独立环境变量槽位`,
-        );
+        throw new Error(msgs.systemSlotExistsError(existingSystem.nickname));
       }
     }
 

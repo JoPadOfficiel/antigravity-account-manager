@@ -13,9 +13,16 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useState } from 'react';
-import type { AccountProfile, AuthMode, ProfileSessionStatus } from '../../shared/types';
+import { getMessages } from '../../shared/i18n';
+import type {
+  AccountProfile,
+  AuthMode,
+  ProfileSessionStatus,
+  ResolvedLanguage,
+} from '../../shared/types';
 
 interface AccountCardProps {
+  lang: ResolvedLanguage;
   account: AccountProfile;
   isActive: boolean;
   isActuallyRunning?: boolean;
@@ -30,11 +37,11 @@ interface AccountCardProps {
   onDelete: (account: AccountProfile) => void;
 }
 
-function formatDateTime(iso?: string): string {
-  if (!iso) return '从未';
+function formatDateTime(iso: string | undefined, lang: ResolvedLanguage, neverLabel: string): string {
+  if (!iso) return neverLabel;
   const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '从未';
-  return d.toLocaleString('zh-CN', {
+  if (Number.isNaN(d.getTime())) return neverLabel;
+  return d.toLocaleString(lang === 'zh-CN' ? 'zh-CN' : 'en-US', {
     month: '2-digit',
     day: '2-digit',
     hour: '2-digit',
@@ -43,6 +50,7 @@ function formatDateTime(iso?: string): string {
 }
 
 export function AccountCard({
+  lang,
   account,
   isActive,
   isActuallyRunning,
@@ -57,15 +65,16 @@ export function AccountCard({
   onDelete,
 }: AccountCardProps) {
   const [envOpen, setEnvOpen] = useState(false);
+  const c = getMessages(lang).card;
 
   const isAuthenticated = session?.authenticated === true;
   const authLabel = !session
-    ? '待检测'
+    ? c.statusUnknown
     : session.error
-      ? '检测异常'
+      ? c.statusError
       : isAuthenticated
-        ? '会话已就绪 · 免重登'
-        : '待首次 ACP 登录';
+        ? c.statusReady
+        : c.statusPending;
 
   const authChipClass = !session
     ? ''
@@ -87,7 +96,7 @@ export function AccountCard({
             <div className="account-email">
               {session?.detectedEmail ||
                 account.emailHint ||
-                (isAuthenticated ? '已认证会话' : '登录后自动获取邮箱')}
+                (isAuthenticated ? c.authenticatedFallback : c.emailPendingFallback)}
             </div>
           </div>
         </div>
@@ -96,11 +105,11 @@ export function AccountCard({
           {isActive && (
             <span className="chip accent">
               <CheckCircle2 size={11} />
-              当前激活
+              {c.activeChip}
             </span>
           )}
           {isActuallyRunning && !isActive && (
-            <span className="chip warn">实际运行中</span>
+            <span className="chip warn">{c.runningChip}</span>
           )}
           <span className={`chip ${authChipClass}`}>{authLabel}</span>
         </div>
@@ -109,15 +118,15 @@ export function AccountCard({
       <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
         <span className="chip">
           <Shield size={11} />
-          {account.isolationMode === 'isolated' ? '独立环境变量隔离' : '系统默认 HOME'}
+          {account.isolationMode === 'isolated' ? c.isolatedMode : c.systemMode}
         </span>
         <span className="chip">
           <Terminal size={11} />
           {account.preferredAuthMode === 'terminal-login'
-            ? 'agy acp --login'
+            ? c.authTerminal
             : account.preferredAuthMode === 'oauth-business'
-              ? 'ACP 企业 OAuth'
-              : 'ACP 个人 OAuth'}
+              ? c.authBusiness
+              : c.authPersonal}
         </span>
       </div>
 
@@ -139,8 +148,14 @@ export function AccountCard({
           flexWrap: 'wrap',
         }}
       >
-        <span>上次验证：{formatDateTime(account.lastVerifiedAt)}</span>
-        <span>上次切换：{formatDateTime(account.lastSwitchedAt)}</span>
+        <span>
+          {c.lastVerified}
+          {formatDateTime(account.lastVerifiedAt, lang, c.never)}
+        </span>
+        <span>
+          {c.lastSwitched}
+          {formatDateTime(account.lastSwitchedAt, lang, c.never)}
+        </span>
       </div>
 
       {session?.envPreview && (
@@ -151,7 +166,7 @@ export function AccountCard({
             style={{ width: '100%', justifyContent: 'space-between' }}
             onClick={() => setEnvOpen((v) => !v)}
           >
-            <span>隔离环境变量 ({Object.keys(session.envPreview).length})</span>
+            <span>{c.envVars(Object.keys(session.envPreview).length)}</span>
             {envOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
           </button>
 
@@ -170,7 +185,7 @@ export function AccountCard({
                   onClick={() => onOpenFolder(account)}
                 >
                   <FolderOpen size={12} />
-                  在 Finder 中打开槽位目录
+                  {c.openFolder}
                 </button>
               </div>
             </div>
@@ -185,14 +200,10 @@ export function AccountCard({
             className="btn btn-sm btn-primary"
             disabled={isBusy}
             onClick={() => onSwitchAndRestart(account)}
-            title={
-              isAuthenticated
-                ? '退出当前 Antigravity，注入此槽位环境变量并直接重启（无需重登）'
-                : '首次先通过 agy acp 登录此槽位，再自动重启 Antigravity'
-            }
+            title={isAuthenticated ? c.switchTitleReady : c.switchTitlePending}
           >
             <Power size={12} />
-            {isAuthenticated ? '切换并重启 Antigravity' : 'ACP 登录并启动'}
+            {isAuthenticated ? c.switchAndRestart : c.loginAndLaunch}
           </button>
 
           <button
@@ -200,10 +211,10 @@ export function AccountCard({
             className="btn btn-sm"
             disabled={isBusy}
             onClick={() => onStartLogin(account, account.preferredAuthMode)}
-            title="仅在隔离环境中执行 agy acp 登录（可先预热多个账号）"
+            title={c.preloginTitle}
           >
             <KeyRound size={12} />
-            {isAuthenticated ? '重新授权' : '预登录'}
+            {isAuthenticated ? c.reauthorize : c.prelogin}
           </button>
         </div>
 
@@ -213,7 +224,7 @@ export function AccountCard({
             className="btn icon-btn"
             disabled={isBusy}
             onClick={() => onProbe(account)}
-            title="检测该槽位 agy acp 会话状态"
+            title={c.probeTitle}
           >
             <RefreshCw size={13} />
           </button>
@@ -223,7 +234,7 @@ export function AccountCard({
               className="btn icon-btn"
               disabled={isBusy || !session?.supportsLogout}
               onClick={() => onLogout(account)}
-              title="仅登出此槽位的 ACP 会话（不影响其他槽位）"
+              title={c.logoutTitle}
             >
               <LogOut size={13} />
             </button>
@@ -233,7 +244,7 @@ export function AccountCard({
             className="btn icon-btn"
             disabled={isBusy}
             onClick={() => onEdit(account)}
-            title="编辑账号信息"
+            title={c.editTitle}
           >
             <Edit3 size={13} />
           </button>
@@ -242,7 +253,7 @@ export function AccountCard({
             className="btn icon-btn btn-danger"
             disabled={isBusy}
             onClick={() => onDelete(account)}
-            title="删除账号槽位"
+            title={c.deleteTitle}
           >
             <Trash2 size={13} />
           </button>

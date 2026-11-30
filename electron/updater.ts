@@ -6,7 +6,8 @@ import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import type { AuditEntry } from '../shared/types';
+import { getMessages } from '../shared/i18n';
+import type { AuditEntry, ResolvedLanguage } from '../shared/types';
 import { buildBaseEnv } from './acp/binary';
 
 const execFileAsync = promisify(execFile);
@@ -202,12 +203,14 @@ function requestWithRedirects(
     allowLoopbackHttp?: boolean;
     maxRedirects?: number;
     timeoutMs?: number;
+    lang?: ResolvedLanguage;
   },
   redirectsLeft = options.maxRedirects ?? 5,
 ): Promise<{ response: http.IncomingMessage; finalUrl: string }> {
+  const msgs = getMessages(options.lang ?? 'zh-CN').updater;
   return new Promise((resolve, reject) => {
     if (!isAllowedGitHubUrl(rawUrl, options.allowLoopbackHttp)) {
-      reject(new Error(`不允许从非 GitHub 官方来源下载: ${rawUrl}`));
+      reject(new Error(msgs.nonGitHubError(rawUrl)));
       return;
     }
 
@@ -228,7 +231,7 @@ function requestWithRedirects(
         if (status >= 300 && status < 400 && location) {
           res.resume();
           if (redirectsLeft <= 0) {
-            reject(new Error('下载重定向次数过多'));
+            reject(new Error(msgs.tooManyRedirects));
             return;
           }
           const nextUrl = new URL(location, parsed).toString();
@@ -243,7 +246,7 @@ function requestWithRedirects(
             if (errBody.length < 400) errBody += chunk;
           });
           res.on('end', () => {
-            reject(new Error(`GitHub 请求失败 (HTTP ${status}): ${errBody.trim() || '未知错误'}`));
+            reject(new Error(msgs.httpFailed(status, errBody.trim() || msgs.unknownError)));
           });
           return;
         }
@@ -253,7 +256,7 @@ function requestWithRedirects(
     );
 
     req.on('timeout', () => {
-      req.destroy(new Error('请求 GitHub 超时'));
+      req.destroy(new Error(msgs.timeout));
     });
     req.on('error', reject);
   });
@@ -261,7 +264,12 @@ function requestWithRedirects(
 
 async function fetchText(
   url: string,
-  options?: { headers?: Record<string, string>; allowLoopbackHttp?: boolean; timeoutMs?: number },
+  options?: {
+    headers?: Record<string, string>;
+    allowLoopbackHttp?: boolean;
+    timeoutMs?: number;
+    lang?: ResolvedLanguage;
+  },
 ): Promise<string> {
   const { response } = await requestWithRedirects(url, options ?? {});
   return await new Promise<string>((resolve, reject) => {
@@ -280,12 +288,14 @@ export async function downloadUrlToFile(
     allowLoopbackHttp?: boolean;
     maxRedirects?: number;
     timeoutMs?: number;
+    lang?: ResolvedLanguage;
   },
 ): Promise<void> {
   const { response } = await requestWithRedirects(url, {
     allowLoopbackHttp: options?.allowLoopbackHttp,
     maxRedirects: options?.maxRedirects,
     timeoutMs: options?.timeoutMs ?? 60000,
+    lang: options?.lang,
   });
 
   const totalBytes = Number(response.headers['content-length'] ?? 0);
@@ -332,18 +342,21 @@ export async function checkGitHubLatestRelease(options: {
   platform?: NodeJS.Platform;
   allowLoopbackHttp?: boolean;
   timeoutMs?: number;
+  lang?: ResolvedLanguage;
 }): Promise<ReleaseCheckResult> {
+  const msgs = getMessages(options.lang ?? 'zh-CN').updater;
   const apiUrl = options.apiUrl ?? GITHUB_LATEST_RELEASE_API;
   const rawJson = await fetchText(apiUrl, {
     headers: { Accept: 'application/vnd.github+json' },
     allowLoopbackHttp: options.allowLoopbackHttp,
     timeoutMs: options.timeoutMs ?? 15000,
+    lang: options.lang,
   });
 
   const payload = JSON.parse(rawJson) as GitHubLatestReleaseResponse;
   const tag = payload.tag_name ?? payload.name ?? '';
   if (!tag) {
-    throw new Error('GitHub Release 响应缺少版本号 tag_name');
+    throw new Error(msgs.missingTagName);
   }
 
   const currentVersion = normalizeVersion(options.currentVersion);
@@ -386,14 +399,16 @@ export async function prepareAndStageMacUpdate(options: {
   targetAppPath: string;
   pidToWait?: number;
   allowLoopbackHttp?: boolean;
+  lang?: ResolvedLanguage;
   onStage?: (phase: 'downloading' | 'verifying' | 'installing', message: string, progressPercent?: number) => void;
   onAudit?: AuditSink;
 }): Promise<{ applyScriptPath: string; tempDir: string; extractedApp: string }> {
+  const msgs = getMessages(options.lang ?? 'zh-CN').updater;
   const targetParent = path.dirname(options.targetAppPath);
   try {
     fs.accessSync(targetParent, fs.constants.W_OK);
   } catch {
-    throw new Error(`无权写入目录 ${targetParent}，请先将应用移至可写目录或手动下载覆盖安装`);
+    throw new Error(msgs.noWriteAccess(targetParent));
   }
 
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-mgr-update-'));
@@ -413,33 +428,35 @@ export async function prepareAndStageMacUpdate(options: {
 
   try {
     let lastBroadcastPct = -5;
-    options.onStage?.('downloading', `正在下载新版本安装包 ${options.assetName}...`, 0);
+    options.onStage?.('downloading', msgs.downloadingAsset(options.assetName), 0);
     await downloadUrlToFile(options.zipUrl, zipPath, {
       allowLoopbackHttp: options.allowLoopbackHttp,
+      lang: options.lang,
       onProgress: (pct) => {
         if (pct === 100 || pct - lastBroadcastPct >= 2) {
           lastBroadcastPct = pct;
-          options.onStage?.('downloading', `正在下载更新包... ${pct}%`, pct);
+          options.onStage?.('downloading', msgs.downloadingPct(pct), pct);
         }
       },
     });
 
     if (options.sha256Url) {
-      options.onStage?.('verifying', '正在校验 SHA-256 与代码签名...');
+      options.onStage?.('verifying', msgs.verifyingShaAndSig);
       const sumsText = await fetchText(options.sha256Url, {
         allowLoopbackHttp: options.allowLoopbackHttp,
+        lang: options.lang,
       });
       const sums = parseSha256Sums(sumsText);
       const expected = sums[path.basename(options.assetName)];
       if (!expected) {
-        throw new Error(`SHA256SUMS.txt 中未找到 ${options.assetName} 的校验记录`);
+        throw new Error(msgs.missingShaEntry(options.assetName));
       }
       const matched = await verifyFileSha256(zipPath, expected);
       if (!matched) {
-        throw new Error(`更新包 ${options.assetName} SHA-256 校验失败，已终止安装`);
+        throw new Error(msgs.shaMismatch(options.assetName));
       }
     } else {
-      options.onStage?.('verifying', '正在解压并校验应用签名...');
+      options.onStage?.('verifying', msgs.verifyingUnzip);
     }
 
     fs.mkdirSync(extractDir, { recursive: true });
@@ -450,7 +467,7 @@ export async function prepareAndStageMacUpdate(options: {
 
     const extractedApp = findExtractedAppBundle(extractDir);
     if (!extractedApp) {
-      throw new Error('更新压缩包内未找到 .app 应用包');
+      throw new Error(msgs.missingAppBundle);
     }
 
     await execFileAsync('/usr/bin/xattr', ['-cr', extractedApp], {
@@ -462,7 +479,7 @@ export async function prepareAndStageMacUpdate(options: {
       timeout: 30000,
     });
 
-    options.onStage?.('installing', '校验通过，正在准备替换并重启应用...');
+    options.onStage?.('installing', msgs.installingRestart);
 
     const pid = options.pidToWait ?? process.pid;
     const backupApp = `${options.targetAppPath}.old-backup`;

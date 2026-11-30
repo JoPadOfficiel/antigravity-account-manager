@@ -1,9 +1,16 @@
 import { ArrowUpCircle, Loader2, RefreshCw, ScrollText, Settings, ShieldCheck, Users } from 'lucide-react';
-import type { AntigravityAppStatus, RuntimeInfo, UpdateState } from '../../shared/types';
+import { getMessages } from '../../shared/i18n';
+import type {
+  AntigravityAppStatus,
+  ResolvedLanguage,
+  RuntimeInfo,
+  UpdateState,
+} from '../../shared/types';
 
 export type ActiveTab = 'dashboard' | 'settings' | 'audit';
 
 interface HeaderProps {
+  lang: ResolvedLanguage;
   activeTab: ActiveTab;
   onTabChange: (tab: ActiveTab) => void;
   runtimeInfo: RuntimeInfo | null;
@@ -15,6 +22,7 @@ interface HeaderProps {
 }
 
 export function Header({
+  lang,
   activeTab,
   onTabChange,
   runtimeInfo,
@@ -24,6 +32,7 @@ export function Header({
   onRefresh,
   onCheckForUpdates,
 }: HeaderProps) {
+  const h = getMessages(lang).header;
   const isUpdating =
     updateState.phase === 'checking' ||
     updateState.phase === 'downloading' ||
@@ -32,14 +41,14 @@ export function Header({
 
   const updateButtonLabel =
     updateState.phase === 'checking'
-      ? '检查中'
+      ? h.updateChecking
       : updateState.phase === 'downloading'
-        ? `下载 ${updateState.progressPercent ?? 0}%`
+        ? h.updateDownloading(updateState.progressPercent ?? 0)
         : updateState.phase === 'verifying'
-          ? '校验中'
+          ? h.updateVerifying
           : updateState.phase === 'installing'
-            ? '更新重启中'
-            : '检查更新';
+            ? h.updateInstalling
+            : h.updateIdle;
   const dotClass = !runtimeInfo
     ? 'warn'
     : runtimeInfo.error || !runtimeInfo.agyPath
@@ -47,18 +56,18 @@ export function Header({
       : 'good';
 
   const statusText = !runtimeInfo
-    ? '检测中'
+    ? h.statusChecking
     : runtimeInfo.error
-      ? 'agy 未就绪'
+      ? h.statusAgyMissing
       : appStatus?.running
-        ? '运行中'
-        : '未运行';
+        ? h.statusRunning
+        : h.statusStopped;
 
   const statusTooltip = !runtimeInfo
-    ? '正在检测 agy CLI 与 Antigravity 运行状态...'
+    ? h.tooltipChecking
     : runtimeInfo.error
       ? runtimeInfo.error
-      : `${appStatus?.running ? 'Antigravity 运行中' : 'Antigravity 未运行'} | agy: ${runtimeInfo.agyPath ?? '未检测到'}`;
+      : `${appStatus?.running ? h.tooltipAgyRunning : h.tooltipAgyStopped} | agy: ${runtimeInfo.agyPath ?? h.tooltipAgyUnknown}`;
 
   return (
     <header className="titlebar">
@@ -66,12 +75,9 @@ export function Header({
         <div className="brand">
           <span>Antigravity Account Manager</span>
         </div>
-        <span
-          className="brand-badge"
-          title="仅使用官方 agy acp 认证与独立环境变量隔离，绝不调用额度接口或读取令牌"
-        >
+        <span className="brand-badge" title={h.brandBadgeTitle}>
           <ShieldCheck size={12} />
-          纯 ACP · 隔离
+          {h.brandBadge}
         </span>
       </div>
 
@@ -83,7 +89,7 @@ export function Header({
             onClick={() => onTabChange('dashboard')}
           >
             <Users size={14} />
-            账号切换
+            {h.tabDashboard}
           </button>
           <button
             type="button"
@@ -91,7 +97,7 @@ export function Header({
             onClick={() => onTabChange('settings')}
           >
             <Settings size={14} />
-            隔离与设置
+            {h.tabSettings}
           </button>
           <button
             type="button"
@@ -99,7 +105,7 @@ export function Header({
             onClick={() => onTabChange('audit')}
           >
             <ScrollText size={14} />
-            审计日志
+            {h.tabAudit}
           </button>
         </div>
       </div>
@@ -114,17 +120,17 @@ export function Header({
           className="btn btn-sm"
           disabled={isRefreshing}
           onClick={onRefresh}
-          title="刷新各槽位的 agy acp 会话状态与 Antigravity 运行状态"
+          title={h.refreshTitle}
         >
           <RefreshCw size={13} className={isRefreshing ? 'spin' : ''} />
-          {isRefreshing ? '检测中' : '刷新状态'}
+          {isRefreshing ? h.refreshing : h.refresh}
         </button>
         <button
           type="button"
           className="btn btn-sm"
           disabled={isUpdating}
           onClick={onCheckForUpdates}
-          title={`当前版本 v${updateState.currentVersion}，点击检查 GitHub 最新 Release 并自动更新`}
+          title={h.updateTitle(updateState.currentVersion)}
         >
           {isUpdating ? (
             <Loader2 size={13} className="spin" />

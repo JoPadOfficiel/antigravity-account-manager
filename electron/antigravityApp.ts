@@ -645,7 +645,7 @@ export async function launchAppWithEnv(
   options?: { launchArgs?: string[]; waitForExit?: boolean; onAudit?: AuditSink },
 ): Promise<void> {
   if (!fs.existsSync(appPath)) {
-    throw new Error(`未找到应用程序: ${appPath}`);
+    throw new Error(`Application not found: ${appPath}`);
   }
 
   const auditId = crypto.randomUUID();
@@ -1010,7 +1010,9 @@ async function executeSingleHook(
     const timer = setTimeout(() => {
       child.unref();
       const tail = readHookLogTail(logPath);
-      const detail = tail ? `后台运行中 (PID ${child.pid ?? 'unknown'}) | ${tail}` : `后台运行中 (PID ${child.pid ?? 'unknown'})`;
+      const detail = tail
+        ? `Running in background (PID ${child.pid ?? 'unknown'}) | ${tail}`
+        : `Running in background (PID ${child.pid ?? 'unknown'})`;
       options.onAudit?.({
         id: auditId,
         timestamp: new Date().toISOString(),
@@ -1128,7 +1130,7 @@ export async function runPostRestartCommands(
         source: 'APP_LIFECYCLE',
         operation: 'wait CDP workbench page',
         status: 'error',
-        detail: `端口 ${effectivePort} 在超时内未检测到 Antigravity 工作台页面，将回退直接尝试挂载`,
+        detail: `No Antigravity workbench page detected on CDP port ${effectivePort} before timeout; falling back to direct hook attach`,
       });
       await waitForLoopbackPort(effectivePort, 4000);
       await sleep(1500);
