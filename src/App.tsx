@@ -20,6 +20,7 @@ import { WorkflowModal } from './components/WorkflowModal';
 export default function App() {
   const [state, setState] = useState<AppStateSnapshot | null>(null);
   const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
+  const [deletingIds, setDeletingIds] = useState<Set<string>>(() => new Set());
   const [formModal, setFormModal] = useState<{
     open: boolean;
     editing?: AccountProfile;
@@ -78,16 +79,25 @@ export default function App() {
   };
 
   const handleDeleteAccount = async (account: AccountProfile) => {
-    if (account.isolationMode === 'isolated') {
-      const ok = window.confirm(t.app.confirmDeleteIsolated(account.nickname));
-      if (!ok) return;
-      const next = await window.accountManager.deleteAccount(account.id, true);
+    if (deletingIds.has(account.id)) return;
+    const msg =
+      account.isolationMode === 'isolated'
+        ? t.app.confirmDeleteIsolated(account.nickname)
+        : t.app.confirmDeleteSystem(account.nickname);
+    if (!window.confirm(msg)) return;
+    setDeletingIds((prev) => new Set(prev).add(account.id));
+    try {
+      const next = await window.accountManager.deleteAccount(
+        account.id,
+        account.isolationMode === 'isolated',
+      );
       setState(next);
-    } else {
-      const ok = window.confirm(t.app.confirmDeleteSystem(account.nickname));
-      if (!ok) return;
-      const next = await window.accountManager.deleteAccount(account.id, false);
-      setState(next);
+    } finally {
+      setDeletingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(account.id);
+        return next;
+      });
     }
   };
 
@@ -325,6 +335,8 @@ export default function App() {
                     }
                     session={state.sessionStatuses[account.id]}
                     isBusy={isBusy}
+                    isWorkflowBusy={isWorkflowBusy}
+                    isDeleting={deletingIds.has(account.id)}
                     onSwitchAndRestart={(acc) =>
                       void window.accountManager.startSwitchAndRestart({ accountId: acc.id })
                     }

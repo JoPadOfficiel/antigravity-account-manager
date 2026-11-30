@@ -5,6 +5,7 @@ import {
   Edit3,
   FolderOpen,
   KeyRound,
+  Loader2,
   LogOut,
   Power,
   RefreshCw,
@@ -28,6 +29,8 @@ interface AccountCardProps {
   isActuallyRunning?: boolean;
   session?: ProfileSessionStatus;
   isBusy: boolean;
+  isWorkflowBusy?: boolean;
+  isDeleting?: boolean;
   onSwitchAndRestart: (account: AccountProfile) => void;
   onStartLogin: (account: AccountProfile, mode: AuthMode) => void;
   onProbe: (account: AccountProfile) => void;
@@ -56,6 +59,8 @@ export function AccountCard({
   isActuallyRunning,
   session,
   isBusy,
+  isWorkflowBusy,
+  isDeleting,
   onSwitchAndRestart,
   onStartLogin,
   onProbe,
@@ -66,6 +71,7 @@ export function AccountCard({
 }: AccountCardProps) {
   const [envOpen, setEnvOpen] = useState(false);
   const c = getMessages(lang).card;
+  const disableModify = Boolean(isDeleting || (isWorkflowBusy ?? isBusy));
 
   const isAuthenticated = session?.authenticated === true;
   const authLabel = !session
@@ -242,7 +248,7 @@ export function AccountCard({
           <button
             type="button"
             className="btn icon-btn"
-            disabled={isBusy}
+            disabled={disableModify}
             onClick={() => onEdit(account)}
             title={c.editTitle}
           >
@@ -251,11 +257,11 @@ export function AccountCard({
           <button
             type="button"
             className="btn icon-btn btn-danger"
-            disabled={isBusy}
+            disabled={disableModify}
             onClick={() => onDelete(account)}
             title={c.deleteTitle}
           >
-            <Trash2 size={13} />
+            {isDeleting ? <Loader2 size={13} className="spin" /> : <Trash2 size={13} />}
           </button>
         </div>
       </div>

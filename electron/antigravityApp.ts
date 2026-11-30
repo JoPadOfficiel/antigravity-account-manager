@@ -128,9 +128,9 @@ function getAppMacOsDirPrefix(appPath: string): string {
   return path.join(resolved, 'Contents', 'MacOS') + path.sep;
 }
 
-async function queryWindowsProcesses(): Promise<
-  Array<{ pid: number; ppid: number; exePath: string; command: string }>
-> {
+type RawProcessRow = { pid: number; ppid: number; exePath: string; command: string };
+
+async function queryWindowsProcesses(): Promise<RawProcessRow[]> {
   const { stdout } = await execFileAsync(
     'powershell.exe',
     [
@@ -150,7 +150,7 @@ async function queryWindowsProcesses(): Promise<
   if (!trimmed) return [];
   const parsed = JSON.parse(trimmed) as unknown;
   const rows = Array.isArray(parsed) ? parsed : [parsed];
-  const result: Array<{ pid: number; ppid: number; exePath: string; command: string }> = [];
+  const result: RawProcessRow[] = [];
   for (const row of rows) {
     if (!row || typeof row !== 'object') continue;
     const r = row as Record<string, unknown>;
@@ -167,23 +167,54 @@ async function queryWindowsProcesses(): Promise<
   return result;
 }
 
-/**
- * Find all PIDs belonging to the target Antigravity installation across macOS, Linux, and Windows.
- */
-export async function findAppProcessPids(
+async function queryUnixProcesses(): Promise<RawProcessRow[]> {
+  const psBin = fs.existsSync('/bin/ps') ? '/bin/ps' : 'ps';
+  const { stdout } = await execFileAsync(psBin, ['-ax', '-o', 'pid=,ppid=,command='], {
+    env: buildBaseEnv(),
+    timeout: 5000,
+    maxBuffer: 4 * 1024 * 1024,
+  });
+
+  const rows: RawProcessRow[] = [];
+  for (const line of stdout.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const match = trimmed.match(/^(\d+)\s+(\d+)\s+(.+)$/);
+    if (!match) continue;
+    const pid = Number(match[1]);
+    const ppid = Number(match[2]);
+    if (!Number.isFinite(pid) || pid <= 0) continue;
+    rows.push({
+      pid,
+      ppid: Number.isFinite(ppid) ? ppid : 0,
+      exePath: '',
+      command: match[3],
+    });
+  }
+  return rows;
+}
+
+async function queryPlatformProcesses(): Promise<RawProcessRow[]> {
+  return process.platform === 'win32' ? await queryWindowsProcesses() : await queryUnixProcesses();
+}
+
+function resolveAppPathSafe(appPath: string): string {
+  try {
+    return fs.realpathSync(appPath);
+  } catch {
+    return appPath;
+  }
+}
+
+function filterAppProcessesFromRows(
+  rows: RawProcessRow[],
   appPath: string,
-): Promise<Array<{ pid: number; ppid: number; command: string }>> {
+): Array<{ pid: number; ppid: number; command: string }> {
+  const resolvedApp = resolveAppPathSafe(appPath);
+
   if (process.platform === 'win32') {
-    const resolvedApp = (() => {
-      try {
-        return fs.realpathSync(appPath);
-      } catch {
-        return appPath;
-      }
-    })();
     const targets = [resolvedApp.toLowerCase(), appPath.toLowerCase()];
     const targetDir = path.dirname(resolvedApp).toLowerCase() + path.sep;
-    const rows = await queryWindowsProcesses();
     return rows
       .filter((r) => {
         if (r.pid === process.pid) return false;
@@ -197,34 +228,15 @@ export async function findAppProcessPids(
       .map((r) => ({ pid: r.pid, ppid: r.ppid, command: r.command || r.exePath }));
   }
 
-  const psBin = fs.existsSync('/bin/ps') ? '/bin/ps' : 'ps';
-  const { stdout } = await execFileAsync(psBin, ['-ax', '-o', 'pid=,ppid=,command='], {
-    env: buildBaseEnv(),
-    timeout: 5000,
-    maxBuffer: 4 * 1024 * 1024,
-  });
-
   const macOsPrefix = getAppMacOsDirPrefix(appPath);
   const rawPrefix = path.join(appPath, 'Contents', 'MacOS') + path.sep;
-  let resolvedApp = appPath;
-  try {
-    resolvedApp = fs.realpathSync(appPath);
-  } catch {
-    // keep raw path
-  }
   const appDirPrefix =
     process.platform !== 'darwin' ? path.dirname(resolvedApp) + path.sep : '';
 
   const matches: Array<{ pid: number; ppid: number; command: string }> = [];
-  for (const line of stdout.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    const match = trimmed.match(/^(\d+)\s+(\d+)\s+(.+)$/);
-    if (!match) continue;
-    const pid = Number(match[1]);
-    const ppid = Number(match[2]);
-    const command = match[3];
-    if (pid === process.pid) continue;
+  for (const row of rows) {
+    if (row.pid === process.pid) continue;
+    const { pid, ppid, command } = row;
 
     if (process.platform === 'darwin') {
       if (command.includes(macOsPrefix) || command.includes(rawPrefix)) {
@@ -244,6 +256,16 @@ export async function findAppProcessPids(
     }
   }
   return matches;
+}
+
+/**
+ * Find all PIDs belonging to the target Antigravity installation across macOS, Linux, and Windows.
+ */
+export async function findAppProcessPids(
+  appPath: string,
+): Promise<Array<{ pid: number; ppid: number; command: string }>> {
+  const rows = await queryPlatformProcesses();
+  return filterAppProcessesFromRows(rows, appPath);
 }
 
 export function extractProfileHomeFromUserDataDir(userDataDir: string): string | null {
@@ -273,23 +295,17 @@ export function extractProfileHomeFromUserDataDir(userDataDir: string): string |
   }
 }
 
-export async function detectRunningProfileHome(
+function detectRunningProfileHomeFromRows(
+  rows: RawProcessRow[],
   appPath: string,
   rootPids?: number[],
-): Promise<string | null> {
+): string | null {
   const rootSet = rootPids && rootPids.length > 0 ? new Set(rootPids) : null;
   let fallbackMatch: string | null = null;
+  const resolvedApp = resolveAppPathSafe(appPath);
 
   if (process.platform === 'win32') {
-    const resolvedApp = (() => {
-      try {
-        return fs.realpathSync(appPath);
-      } catch {
-        return appPath;
-      }
-    })();
     const appDir = path.dirname(resolvedApp).toLowerCase() + path.sep;
-    const rows = await queryWindowsProcesses();
     for (const r of rows) {
       const exeLow = r.exePath.toLowerCase();
       const cmdLow = r.command.toLowerCase();
@@ -315,33 +331,13 @@ export async function detectRunningProfileHome(
     return fallbackMatch;
   }
 
-  let resolvedApp = appPath;
-  try {
-    resolvedApp = fs.realpathSync(appPath);
-  } catch {
-    // keep raw path
-  }
   const frameworksPrefixes = [
     path.join(resolvedApp, 'Contents', 'Frameworks') + path.sep,
     path.join(appPath, 'Contents', 'Frameworks') + path.sep,
   ];
-  const psBin = fs.existsSync('/bin/ps') ? '/bin/ps' : 'ps';
 
-  const { stdout } = await execFileAsync(psBin, ['-ax', '-o', 'pid=,ppid=,command='], {
-    env: buildBaseEnv(),
-    timeout: 5000,
-    maxBuffer: 4 * 1024 * 1024,
-  });
-
-  for (const line of stdout.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    const match = trimmed.match(/^(\d+)\s+(\d+)\s+(.+)$/);
-    if (!match) continue;
-    const pid = Number(match[1]);
-    const ppid = Number(match[2]);
-    const command = match[3];
-
+  for (const row of rows) {
+    const { pid, ppid, command } = row;
     if (process.platform === 'darwin') {
       if (!frameworksPrefixes.some((p) => command.includes(p))) continue;
     } else if (!command.includes(resolvedApp) && !command.includes(appPath)) {
@@ -366,6 +362,14 @@ export async function detectRunningProfileHome(
   return fallbackMatch;
 }
 
+export async function detectRunningProfileHome(
+  appPath: string,
+  rootPids?: number[],
+): Promise<string | null> {
+  const rows = await queryPlatformProcesses();
+  return detectRunningProfileHomeFromRows(rows, appPath, rootPids);
+}
+
 export async function getAntigravityAppStatus(appPath: string): Promise<AntigravityAppStatus> {
   const exists = fs.existsSync(appPath);
   let pids: number[] = [];
@@ -374,11 +378,12 @@ export async function getAntigravityAppStatus(appPath: string): Promise<Antigrav
 
   if (exists) {
     try {
-      const procs = await findAppProcessPids(appPath);
+      const rows = await queryPlatformProcesses();
+      const procs = filterAppProcessesFromRows(rows, appPath);
       pids = procs.map((p) => p.pid);
       if (pids.length > 0) {
         rootPids = getMainBundleProcessPids(procs);
-        runningProfileHome = await detectRunningProfileHome(appPath, rootPids);
+        runningProfileHome = detectRunningProfileHomeFromRows(rows, appPath, rootPids);
       }
     } catch {
       pids = [];

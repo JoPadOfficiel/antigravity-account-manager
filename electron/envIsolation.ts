@@ -23,9 +23,12 @@ const SHELL_DOTFILES_TO_LINK = [
   '.ssh',
   '.local',
   '.npmrc',
+  '.cargo',
 ];
 
 const WINDOWS_DOTFILES_TO_LINK = ['.gitconfig', '.gitignore_global', '.ssh', '.npmrc'];
+
+const initializedKeychains = new Set<string>();
 
 function createCrossPlatformSymlink(
   targetPath: string,
@@ -252,7 +255,8 @@ async function mergeAndLinkConversationSummaries(
           mergedOrReadyToLink = false;
         }
       } else if (profileDbStat && isSymlinkToTarget(profileDb, realDb)) {
-        if (fs.existsSync(`${profileDb}-wal`)) {
+        const walStat = statRegularFile(`${profileDb}-wal`);
+        if (walStat && walStat.size > 0) {
           const sqliteBin = resolveSqlite3Binary();
           if (sqliteBin) {
             try {
@@ -742,9 +746,20 @@ function mergeAndSyncPrismUsageRollupCache(
   }
 
   const payload = JSON.stringify({ version: 2, scopes: serializedScopes }, null, 2) + '\n';
-  writeRegularFileAtomic(realFile, payload, 0o600);
+  const writeIfDifferent = (filePath: string) => {
+    try {
+      if (statRegularFile(filePath) && fs.readFileSync(filePath, 'utf8') === payload) {
+        return;
+      }
+    } catch {
+      // proceed to write
+    }
+    writeRegularFileAtomic(filePath, payload, 0o600);
+  };
+
+  writeIfDifferent(realFile);
   if (!isProfileInUse || !statRegularFile(profileFile)) {
-    writeRegularFileAtomic(profileFile, payload, 0o600);
+    writeIfDifferent(profileFile);
   }
 }
 
@@ -1717,6 +1732,15 @@ export async function ensureIsolatedProfileReady(
       for (const item of dotfiles) {
         safeSymlink(path.join(realHome, item), path.join(profileHome, item));
       }
+
+      const realUvCacheDir = path.join(realHome, '.cache', 'uv');
+      fs.mkdirSync(realUvCacheDir, { recursive: true });
+      safeSymlink(realUvCacheDir, path.join(profileHome, '.cache', 'uv'));
+
+      const realNpmDir = path.join(realHome, '.npm');
+      if (fs.existsSync(realNpmDir)) {
+        safeSymlink(realNpmDir, path.join(profileHome, '.npm'));
+      }
     }
 
     if (options.shareGlobalCustomizations) {
@@ -1845,34 +1869,58 @@ export async function ensureIsolatedProfileReady(
       // Initialize an isolated macOS login.keychain-db strictly within this profile's HOME + CFFIXED_USER_HOME
       // so `cfprefsd` and the user's real `~/Library/Preferences/com.apple.security.plist` are never touched.
       const kcPath = path.join(profileHome, 'Library', 'Keychains', 'login.keychain-db');
-      if (!fs.existsSync(kcPath)) {
-        await execFileAsync('/usr/bin/security', ['create-keychain', '-p', '', kcPath], {
-          env,
-          timeout: 10000,
-        });
-        await execFileAsync('/usr/bin/security', ['set-keychain-settings', kcPath], {
-          env,
-          timeout: 10000,
-        });
-      }
+      const secPlistPath = path.join(
+        profileHome,
+        'Library',
+        'Preferences',
+        'com.apple.security.plist',
+      );
+      const hasExistingKeychainAndPlist =
+        fs.existsSync(kcPath) && fs.existsSync(secPlistPath);
 
-      try {
-        await execFileAsync('/usr/bin/security', ['unlock-keychain', '-p', '', kcPath], {
+      if (initializedKeychains.has(kcPath) && hasExistingKeychainAndPlist) {
+        // Already initialized and unlocked in this session
+      } else if (hasExistingKeychainAndPlist) {
+        try {
+          await execFileAsync('/usr/bin/security', ['unlock-keychain', '-p', '', kcPath], {
+            env,
+            timeout: 10000,
+          });
+        } catch {
+          // Already unlocked or empty-passphrase unlock not required
+        }
+        initializedKeychains.add(kcPath);
+      } else {
+        if (!fs.existsSync(kcPath)) {
+          await execFileAsync('/usr/bin/security', ['create-keychain', '-p', '', kcPath], {
+            env,
+            timeout: 10000,
+          });
+          await execFileAsync('/usr/bin/security', ['set-keychain-settings', kcPath], {
+            env,
+            timeout: 10000,
+          });
+        }
+
+        try {
+          await execFileAsync('/usr/bin/security', ['unlock-keychain', '-p', '', kcPath], {
+            env,
+            timeout: 10000,
+          });
+        } catch {
+          // Already unlocked or empty-passphrase unlock not required
+        }
+
+        await execFileAsync('/usr/bin/security', ['list-keychains', '-d', 'user', '-s', kcPath], {
           env,
           timeout: 10000,
         });
-      } catch {
-        // Already unlocked or empty-passphrase unlock not required
+        await execFileAsync('/usr/bin/security', ['default-keychain', '-d', 'user', '-s', kcPath], {
+          env,
+          timeout: 10000,
+        });
+        initializedKeychains.add(kcPath);
       }
-
-      await execFileAsync('/usr/bin/security', ['list-keychains', '-d', 'user', '-s', kcPath], {
-        env,
-        timeout: 10000,
-      });
-      await execFileAsync('/usr/bin/security', ['default-keychain', '-d', 'user', '-s', kcPath], {
-        env,
-        timeout: 10000,
-      });
     }
 
     options.onAudit?.({
@@ -1915,17 +1963,12 @@ function unlinkSymlinksInDir(dirPath: string): void {
   }
 }
 
-/**
- * Remove an isolated profile directory when the user deletes an account slot.
- * Unlinks symlinks explicitly first as defense-in-depth and guards strictly
- * against removing `realHome` or anything outside `profilesRootDir`.
- */
-export function removeIsolatedProfileDir(
+function validateAndUnlinkProfileSymlinks(
   account: Pick<AccountProfile, 'id' | 'isolationMode'>,
   profilesRootDir: string,
   realHome = os.homedir(),
-): void {
-  if (account.isolationMode !== 'isolated') return;
+): { rootCanonical: string; profileHome: string } | null {
+  if (account.isolationMode !== 'isolated') return null;
   const rootCanonical = canonicalizeDir(profilesRootDir);
   const profileHome = getProfileHomeDir(account, rootCanonical, realHome);
   const relative = path.relative(rootCanonical, profileHome);
@@ -1933,6 +1976,7 @@ export function removeIsolatedProfileDir(
     throw new Error(`Refusing to delete path outside profiles root: ${profileHome}`);
   }
   unlinkSymlinksInDir(profileHome);
+  unlinkSymlinksInDir(path.join(profileHome, '.cache'));
   unlinkSymlinksInDir(path.join(profileHome, '.gemini'));
   unlinkSymlinksInDir(path.join(profileHome, '.gemini', 'config'));
   unlinkSymlinksInDir(path.join(profileHome, '.gemini', 'antigravity'));
@@ -1941,5 +1985,141 @@ export function removeIsolatedProfileDir(
   );
   unlinkSymlinksInDir(path.join(profileHome, '.antigravity'));
   unlinkSymlinksInDir(path.join(resolveAntigravityUserDataDir(profileHome), 'User'));
-  fs.rmSync(profileHome, { recursive: true, force: true });
+  initializedKeychains.delete(path.join(profileHome, 'Library', 'Keychains', 'login.keychain-db'));
+  return { rootCanonical, profileHome };
+}
+
+/**
+ * Remove an isolated profile directory synchronously when the user deletes an account slot.
+ * Unlinks symlinks explicitly first as defense-in-depth and guards strictly
+ * against removing `realHome` or anything outside `profilesRootDir`.
+ */
+export function removeIsolatedProfileDir(
+  account: Pick<AccountProfile, 'id' | 'isolationMode'>,
+  profilesRootDir: string,
+  realHome = os.homedir(),
+): void {
+  const validated = validateAndUnlinkProfileSymlinks(account, profilesRootDir, realHome);
+  if (!validated) return;
+  fs.rmSync(validated.profileHome, { recursive: true, force: true });
+}
+
+/**
+ * Atomically rename an isolated profile directory into `<profilesRootDir>/.trash/` (< 2ms)
+ * so UI delete returns immediately, and delete the staged directory asynchronously off the
+ * event loop without blocking Electron's main thread.
+ */
+export async function stageAndRemoveIsolatedProfileDirAsync(
+  account: Pick<AccountProfile, 'id' | 'isolationMode'>,
+  profilesRootDir: string,
+  options?: { realHome?: string; onAudit?: AuditSink },
+): Promise<{ stagedPath: string | null; cleanupPromise: Promise<void> }> {
+  const validated = validateAndUnlinkProfileSymlinks(
+    account,
+    profilesRootDir,
+    options?.realHome ?? os.homedir(),
+  );
+  if (!validated || !fs.existsSync(validated.profileHome)) {
+    return { stagedPath: null, cleanupPromise: Promise.resolve() };
+  }
+
+  const { rootCanonical, profileHome } = validated;
+  const trashDir = path.join(rootCanonical, '.trash');
+  let stagedPath: string | null = path.join(
+    trashDir,
+    `${path.basename(profileHome)}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
+  );
+  let targetToDelete = stagedPath;
+
+  try {
+    await fs.promises.mkdir(trashDir, { recursive: true });
+    await fs.promises.rename(profileHome, stagedPath);
+  } catch {
+    stagedPath = null;
+    targetToDelete = profileHome;
+  }
+
+  const auditId = crypto.randomUUID();
+  const startedAt = Date.now();
+  options?.onAudit?.({
+    id: auditId,
+    timestamp: new Date().toISOString(),
+    source: 'ENV_ISOLATION',
+    operation: 'remove isolated profile dir',
+    status: 'running',
+    detail: targetToDelete,
+  });
+
+  const cleanupPromise = fs.promises
+    .rm(targetToDelete, { recursive: true, force: true, maxRetries: 4, retryDelay: 250 })
+    .then(() => {
+      options?.onAudit?.({
+        id: auditId,
+        timestamp: new Date().toISOString(),
+        source: 'ENV_ISOLATION',
+        operation: 'remove isolated profile dir',
+        status: 'ok',
+        durationMs: Date.now() - startedAt,
+        detail: profileHome,
+      });
+    })
+    .catch((err) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      options?.onAudit?.({
+        id: auditId,
+        timestamp: new Date().toISOString(),
+        source: 'ENV_ISOLATION',
+        operation: 'remove isolated profile dir',
+        status: 'error',
+        durationMs: Date.now() - startedAt,
+        detail: msg,
+      });
+    });
+
+  return { stagedPath, cleanupPromise };
+}
+
+/**
+ * Clean up any leftover directories in `<profilesRootDir>/.trash/` from prior runs.
+ */
+export async function cleanupStaleProfileTrash(
+  profilesRootDir: string,
+  onAudit?: AuditSink,
+): Promise<void> {
+  const trashDir = path.join(canonicalizeDir(profilesRootDir), '.trash');
+  let entries: string[];
+  try {
+    entries = await fs.promises.readdir(trashDir);
+  } catch {
+    return;
+  }
+
+  for (const entry of entries) {
+    const target = path.join(trashDir, entry);
+    const auditId = crypto.randomUUID();
+    const startedAt = Date.now();
+    try {
+      await fs.promises.rm(target, { recursive: true, force: true, maxRetries: 3, retryDelay: 250 });
+      onAudit?.({
+        id: auditId,
+        timestamp: new Date().toISOString(),
+        source: 'ENV_ISOLATION',
+        operation: 'cleanup profile trash',
+        status: 'ok',
+        durationMs: Date.now() - startedAt,
+        detail: target,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      onAudit?.({
+        id: auditId,
+        timestamp: new Date().toISOString(),
+        source: 'ENV_ISOLATION',
+        operation: 'cleanup profile trash',
+        status: 'error',
+        durationMs: Date.now() - startedAt,
+        detail: msg,
+      });
+    }
+  }
 }

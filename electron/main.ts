@@ -53,9 +53,11 @@ import {
 } from './antigravityApp';
 import {
   buildProfileEnv,
+  type BuiltProfileEnv,
+  cleanupStaleProfileTrash,
   ensureIsolatedProfileReady,
   getProfileHomeDir,
-  removeIsolatedProfileDir,
+  stageAndRemoveIsolatedProfileDirAsync,
   syncProfileConfigToHost,
 } from './envIsolation';
 import { generateNextAccountDefaults, ProfileStore } from './store';
@@ -92,6 +94,8 @@ let activeWorkflowAbort: AbortController | null = null;
 let activeTerminalSession: TerminalLoginSession | null = null;
 
 const MAX_AUDIT_ENTRIES = 250;
+let pendingBroadcastTimer: NodeJS.Timeout | null = null;
+let lastTraySignature: string | null = null;
 
 function createTrayTemplateIcon(): Electron.NativeImage {
   const size = process.platform === 'darwin' ? 18 : 24;
@@ -199,7 +203,7 @@ function recordAudit(entry: AuditEntry): void {
       auditLog = auditLog.slice(0, MAX_AUDIT_ENTRIES);
     }
   }
-  broadcastState();
+  scheduleBroadcastState();
 }
 
 function getSystemLocale(): string {
@@ -259,7 +263,19 @@ function isUpdateBusy(): boolean {
   );
 }
 
+function scheduleBroadcastState(delayMs = 40): void {
+  if (pendingBroadcastTimer) return;
+  pendingBroadcastTimer = setTimeout(() => {
+    pendingBroadcastTimer = null;
+    broadcastState();
+  }, delayMs);
+}
+
 function broadcastState(): void {
+  if (pendingBroadcastTimer) {
+    clearTimeout(pendingBroadcastTimer);
+    pendingBroadcastTimer = null;
+  }
   const snapshot = getSnapshotState();
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('state:updated', snapshot);
@@ -307,6 +323,28 @@ function updateTray(): void {
   const lang = resolveLanguage(data.settings.language, sysLocale);
   const detectedLangLabel = getLanguageDisplayLabel(detectLanguageFromLocale(sysLocale));
   const trayMsgs = getMessages(lang).tray;
+
+  const signature = JSON.stringify({
+    activeAccountId: data.activeAccountId,
+    accounts: data.accounts.map((a) => ({
+      id: a.id,
+      nickname: a.nickname,
+      emailHint: a.emailHint ?? '',
+      auth: sessionStatuses[a.id]?.authenticated === true,
+    })),
+    running: Boolean(appStatus?.running),
+    isRefreshing,
+    workflowBusy: isWorkflowRunning(),
+    updateBusy: isUpdateBusy(),
+    showTrayAccount: data.settings.showTrayAccount,
+    language: data.settings.language,
+    lang,
+    detectedLangLabel,
+  });
+  if (signature === lastTraySignature) {
+    return;
+  }
+  lastTraySignature = signature;
 
   const activeIdx = data.activeAccountId
     ? data.accounts.findIndex((a) => a.id === data.activeAccountId)
@@ -456,13 +494,44 @@ function updateTray(): void {
   tray.setContextMenu(Menu.buildFromTemplate(menuItems));
 }
 
+async function runWithConcurrency<T>(
+  items: T[],
+  limit: number,
+  fn: (item: T) => Promise<void>,
+): Promise<void> {
+  if (items.length === 0) return;
+  const workerCount = Math.max(1, Math.min(limit, items.length));
+  let nextIndex = 0;
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (nextIndex < items.length) {
+      const idx = nextIndex++;
+      await fn(items[idx]);
+    }
+  });
+  await Promise.all(workers);
+}
+
 async function probeAccountInternal(
   account: AccountProfile,
   agyPath: string,
   settings: AppSettings,
+  options?: { builtEnv?: BuiltProfileEnv },
 ): Promise<ProfileSessionStatus> {
+  if (!store.getAccount(account.id)) {
+    const fallbackBuilt = buildProfileEnv(account, { profilesRootDir: settings.profilesRootDir });
+    return {
+      accountId: account.id,
+      authenticated: false,
+      supportsLogout: false,
+      checkedAt: new Date().toISOString(),
+      profileHome: fallbackBuilt.profileHome,
+      envPreview: fallbackBuilt.envPreview,
+    };
+  }
+
   const built =
-    account.isolationMode === 'isolated'
+    options?.builtEnv ??
+    (account.isolationMode === 'isolated'
       ? await ensureIsolatedProfileReady(account, {
           profilesRootDir: settings.profilesRootDir,
           shareConversationsAndProjects: settings.shareConversationsAndProjects,
@@ -471,7 +540,7 @@ async function probeAccountInternal(
           isProfileInUse: isAccountCurrentlyRunning(account, settings.profilesRootDir),
           onAudit: recordAudit,
         })
-      : buildProfileEnv(account, { profilesRootDir: settings.profilesRootDir });
+      : buildProfileEnv(account, { profilesRootDir: settings.profilesRootDir }));
 
   const client = new AcpClient({
     agyPath,
@@ -482,6 +551,19 @@ async function probeAccountInternal(
   try {
     const initRes = await client.initialize();
     const probe = await client.probeAuthStatus(getProbeCwd());
+
+    // Account may have been deleted while ACP subprocess was running
+    if (!store.getAccount(account.id)) {
+      return {
+        accountId: account.id,
+        authenticated: false,
+        supportsLogout: false,
+        checkedAt: new Date().toISOString(),
+        profileHome: built.profileHome,
+        envPreview: built.envPreview,
+      };
+    }
+
     if (probe.authenticated) {
       store.markVerified(account.id);
       if (probe.email) {
@@ -505,7 +587,9 @@ async function probeAccountInternal(
       profileHome: built.profileHome,
       envPreview: built.envPreview,
     };
-    sessionStatuses[account.id] = status;
+    if (store.getAccount(account.id)) {
+      sessionStatuses[account.id] = status;
+    }
     return status;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -518,7 +602,9 @@ async function probeAccountInternal(
       envPreview: built.envPreview,
       error: msg,
     };
-    sessionStatuses[account.id] = status;
+    if (store.getAccount(account.id)) {
+      sessionStatuses[account.id] = status;
+    }
     return status;
   } finally {
     await client.close();
@@ -535,8 +621,11 @@ async function refreshAll(): Promise<AppStateSnapshot> {
   try {
     const settings = store.getSettings();
     const agyPath = resolveAgyBinary(settings.agyPathOverride);
-    const agyVersion = agyPath ? await getAgyVersion(agyPath) : null;
-    appStatus = enrichAppStatusWithAccount(await getAntigravityAppStatus(settings.antigravityAppPath));
+    const [agyVersion, rawAppStatus] = await Promise.all([
+      agyPath ? getAgyVersion(agyPath) : Promise.resolve(null),
+      getAntigravityAppStatus(settings.antigravityAppPath),
+    ]);
+    appStatus = enrichAppStatusWithAccount(rawAppStatus);
 
     runtimeInfo = {
       platform: process.platform,
@@ -548,13 +637,14 @@ async function refreshAll(): Promise<AppStateSnapshot> {
       checkedAt: new Date().toISOString(),
       error: agyPath ? undefined : getMessages(getResolvedLanguage()).main.agyNotFoundDetail,
     };
+    scheduleBroadcastState();
 
     if (agyPath) {
       const accounts = store.listAccounts();
-      for (const acc of accounts) {
+      await runWithConcurrency(accounts, 3, async (acc) => {
         await probeAccountInternal(acc, agyPath, settings);
-        broadcastState();
-      }
+        scheduleBroadcastState();
+      });
     }
 
     return getSnapshotState();
@@ -628,7 +718,7 @@ async function executeAcpLoginInProfile(
             terminalOutput: fullOutput,
             detectedUrl: detectedUrl ?? workflowState.detectedUrl,
           };
-          broadcastState();
+          scheduleBroadcastState();
         },
       });
     } finally {
@@ -1057,11 +1147,9 @@ async function startQuickAddAccount(options?: {
         // ignore rollback error
       }
       delete sessionStatuses[created.id];
-      try {
-        removeIsolatedProfileDir(created, settings.profilesRootDir);
-      } catch {
-        // ignore cleanup error
-      }
+      void stageAndRemoveIsolatedProfileDirAsync(created, settings.profilesRootDir, {
+        onAudit: recordAudit,
+      });
     }
 
     if (abortController.signal.aborted || /cancelled by user/i.test(msg)) {
@@ -1148,7 +1236,7 @@ async function startSwitchAndRestart(
     };
     broadcastState();
 
-    let status = await probeAccountInternal(target, agyPath, settings);
+    let status = await probeAccountInternal(target, agyPath, settings, { builtEnv: built });
 
     if (!status.authenticated) {
       // First time for this slot (or expired session): authenticate via `agy acp`, then restart app.
@@ -1162,7 +1250,7 @@ async function startSwitchAndRestart(
         message: m.verifyingFreshSession(target.nickname),
       };
       broadcastState();
-      status = await probeAccountInternal(target, agyPath, settings);
+      status = await probeAccountInternal(target, agyPath, settings, { builtEnv: built });
       if (!status.authenticated) {
         throw new Error(m.freshSessionUnauthenticated);
       }
@@ -1587,13 +1675,15 @@ function registerIpcHandlers(): void {
     },
   );
 
-  ipcMain.handle('account:delete', (_evt, id: string, removeProfileDir?: boolean) => {
+  ipcMain.handle('account:delete', async (_evt, id: string, removeProfileDir?: boolean) => {
     const target = store.getAccount(id);
     const settings = store.getSettings();
     store.deleteAccount(id);
     delete sessionStatuses[id];
     if (target && removeProfileDir && target.isolationMode === 'isolated') {
-      removeIsolatedProfileDir(target, settings.profilesRootDir);
+      await stageAndRemoveIsolatedProfileDirAsync(target, settings.profilesRootDir, {
+        onAudit: recordAudit,
+      });
     }
     broadcastState();
     return getSnapshotState();
@@ -1697,18 +1787,19 @@ function registerIpcHandlers(): void {
       partial.shareGlobalCustomizations !== undefined ||
       partial.symlinkShellConfig !== undefined
     ) {
-      for (const acc of store.listAccounts()) {
-        if (acc.isolationMode === 'isolated') {
-          await ensureIsolatedProfileReady(acc, {
-            profilesRootDir: updated.profilesRootDir,
-            shareConversationsAndProjects: updated.shareConversationsAndProjects,
-            shareGlobalCustomizations: updated.shareGlobalCustomizations,
-            symlinkShellConfig: updated.symlinkShellConfig,
-            isProfileInUse: isAccountCurrentlyRunning(acc, updated.profilesRootDir),
-            onAudit: recordAudit,
-          });
-        }
-      }
+      const isolatedAccounts = store
+        .listAccounts()
+        .filter((acc) => acc.isolationMode === 'isolated');
+      await runWithConcurrency(isolatedAccounts, 3, async (acc) => {
+        await ensureIsolatedProfileReady(acc, {
+          profilesRootDir: updated.profilesRootDir,
+          shareConversationsAndProjects: updated.shareConversationsAndProjects,
+          shareGlobalCustomizations: updated.shareGlobalCustomizations,
+          symlinkShellConfig: updated.symlinkShellConfig,
+          isProfileInUse: isAccountCurrentlyRunning(acc, updated.profilesRootDir),
+          onAudit: recordAudit,
+        });
+      });
     }
     broadcastState();
     return getSnapshotState();
@@ -1757,92 +1848,104 @@ function startAppLifecycleMonitor(): void {
   let lastObservedRunning: boolean | null = null;
   const handledMismatchRootPids = new Set<number>();
 
-  setInterval(() => {
-    if (polling) return;
+  const scheduleNext = () => {
+    const isWindowVisible = Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible());
+    const delayMs = isWindowVisible ? 3000 : 6000;
+    setTimeout(() => {
+      void tick();
+    }, delayMs);
+  };
+
+  const tick = async () => {
+    if (polling) {
+      scheduleNext();
+      return;
+    }
     polling = true;
-    void (async () => {
-      try {
-        const settings = store.getSettings();
-        const next = enrichAppStatusWithAccount(
-          await getAntigravityAppStatus(settings.antigravityAppPath),
-        );
+    try {
+      const settings = store.getSettings();
+      const next = enrichAppStatusWithAccount(
+        await getAntigravityAppStatus(settings.antigravityAppPath),
+      );
 
-        const prev = appStatus;
-        const changed =
-          !prev ||
-          prev.running !== next.running ||
-          prev.runningAccountId !== next.runningAccountId ||
-          prev.runningProfileHome !== next.runningProfileHome ||
-          (prev.rootPids ?? []).join(',') !== (next.rootPids ?? []).join(',') ||
-          prev.pids.length !== next.pids.length;
+      const prev = appStatus;
+      const changed =
+        !prev ||
+        prev.running !== next.running ||
+        prev.runningAccountId !== next.runningAccountId ||
+        prev.runningProfileHome !== next.runningProfileHome ||
+        (prev.rootPids ?? []).join(',') !== (next.rootPids ?? []).join(',') ||
+        prev.pids.length !== next.pids.length;
 
-        if (!next.running) {
-          handledMismatchRootPids.clear();
-          if (prev?.running && prev.runningProfileHome && !isWorkflowRunning()) {
-            try {
-              await syncProfileConfigToHost(prev.runningProfileHome, {
-                shareConversationsAndProjects: settings.shareConversationsAndProjects,
-                shareGlobalCustomizations: settings.shareGlobalCustomizations,
-                authoritative: true,
-                onAudit: recordAudit,
-              });
-            } catch {
-              // Error already captured in audit log
-            }
+      if (!next.running) {
+        handledMismatchRootPids.clear();
+        if (prev?.running && prev.runningProfileHome && !isWorkflowRunning()) {
+          try {
+            await syncProfileConfigToHost(prev.runningProfileHome, {
+              shareConversationsAndProjects: settings.shareConversationsAndProjects,
+              shareGlobalCustomizations: settings.shareGlobalCustomizations,
+              authoritative: true,
+              onAudit: recordAudit,
+            });
+          } catch {
+            // Error already captured in audit log
           }
         }
-
-        if (changed) {
-          appStatus = next;
-          broadcastState();
-        }
-
-        if (
-          lastObservedRunning !== null &&
-          next.running &&
-          settings.autoRestoreActiveAccount &&
-          !isWorkflowRunning() &&
-          !isRefreshing
-        ) {
-          const activeAccount = store.getAccount(store.getActiveAccountId() ?? '');
-          if (
-            activeAccount?.isolationMode === 'isolated' &&
-            sessionStatuses[activeAccount.id]?.authenticated === true &&
-            next.runningProfileHome
-          ) {
-            const expectedHome = getProfileHomeDir(activeAccount, settings.profilesRootDir);
-            if (next.runningProfileHome !== expectedHome) {
-              const rootPids = next.rootPids ?? [];
-              const freshRootPids = rootPids.filter((pid) => !handledMismatchRootPids.has(pid));
-              if (freshRootPids.length > 0) {
-                for (const pid of rootPids) {
-                  handledMismatchRootPids.add(pid);
-                }
-                recordAudit({
-                  id: crypto.randomUUID(),
-                  timestamp: new Date().toISOString(),
-                  source: 'APP_LIFECYCLE',
-                  operation: 'auto-restore active slot',
-                  status: 'ok',
-                  detail: `detected=${next.runningProfileHome} -> restoring ${activeAccount.nickname}`,
-                });
-                void startSwitchAndRestart(
-                  { accountId: activeAccount.id },
-                  { preserveTargetConfig: true },
-                );
-              }
-            }
-          }
-        }
-
-        lastObservedRunning = next.running;
-      } catch {
-        // ignore transient monitor polling errors
-      } finally {
-        polling = false;
       }
-    })();
-  }, 3000);
+
+      if (changed) {
+        appStatus = next;
+        broadcastState();
+      }
+
+      if (
+        lastObservedRunning !== null &&
+        next.running &&
+        settings.autoRestoreActiveAccount &&
+        !isWorkflowRunning() &&
+        !isRefreshing
+      ) {
+        const activeAccount = store.getAccount(store.getActiveAccountId() ?? '');
+        if (
+          activeAccount?.isolationMode === 'isolated' &&
+          sessionStatuses[activeAccount.id]?.authenticated === true &&
+          next.runningProfileHome
+        ) {
+          const expectedHome = getProfileHomeDir(activeAccount, settings.profilesRootDir);
+          if (next.runningProfileHome !== expectedHome) {
+            const rootPids = next.rootPids ?? [];
+            const freshRootPids = rootPids.filter((pid) => !handledMismatchRootPids.has(pid));
+            if (freshRootPids.length > 0) {
+              for (const pid of rootPids) {
+                handledMismatchRootPids.add(pid);
+              }
+              recordAudit({
+                id: crypto.randomUUID(),
+                timestamp: new Date().toISOString(),
+                source: 'APP_LIFECYCLE',
+                operation: 'auto-restore active slot',
+                status: 'ok',
+                detail: `detected=${next.runningProfileHome} -> restoring ${activeAccount.nickname}`,
+              });
+              void startSwitchAndRestart(
+                { accountId: activeAccount.id },
+                { preserveTargetConfig: true },
+              );
+            }
+          }
+        }
+      }
+
+      lastObservedRunning = next.running;
+    } catch {
+      // ignore transient monitor polling errors
+    } finally {
+      polling = false;
+      scheduleNext();
+    }
+  };
+
+  scheduleNext();
 }
 
 app.whenReady().then(() => {
@@ -1881,6 +1984,9 @@ app.whenReady().then(() => {
   if (process.env.ACP_MANAGER_SMOKE_TEST !== '1') {
     void refreshAll();
     startAppLifecycleMonitor();
+    setTimeout(() => {
+      void cleanupStaleProfileTrash(store.getSettings().profilesRootDir, recordAudit);
+    }, 3000);
   }
 
   app.on('activate', () => {

@@ -7,9 +7,11 @@ import { resolveAgyBinary } from '../electron/acp/binary';
 import { AcpClient } from '../electron/acp/client';
 import {
   buildProfileEnv,
+  cleanupStaleProfileTrash,
   ensureIsolatedProfileReady,
   mergeAntigravityStatePbtxt,
   removeIsolatedProfileDir,
+  stageAndRemoveIsolatedProfileDirAsync,
   syncProfileConfigToHost,
 } from '../electron/envIsolation';
 import { resolveAntigravityUserDataDir } from '../electron/antigravityApp';
@@ -1063,4 +1065,86 @@ describe('Environment isolation & keychain separation', () => {
     expect(merged).toContain('completed_steps: STEP_A');
     expect(merged).toContain('completed_steps: STEP_B');
   });
+
+  it('stages and deletes isolated profiles asynchronously without blocking or harming shared caches, and cleans stale trash', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-async-rm-'));
+    const fakeRealHome = path.join(tmpRoot, 'real-home');
+    const profilesRoot = path.join(tmpRoot, 'profiles');
+
+    try {
+      fs.mkdirSync(path.join(fakeRealHome, '.cache', 'uv', 'wheels'), { recursive: true });
+      fs.mkdirSync(path.join(fakeRealHome, '.npm', '_cacache'), { recursive: true });
+      fs.mkdirSync(path.join(fakeRealHome, '.gemini', 'antigravity', 'conversations'), {
+        recursive: true,
+      });
+      fs.writeFileSync(path.join(fakeRealHome, '.cache', 'uv', 'wheels', 'pkg.whl'), 'wheel-data');
+      fs.writeFileSync(path.join(fakeRealHome, '.npm', '_cacache', 'index.json'), '{"ok":true}');
+      fs.writeFileSync(
+        path.join(fakeRealHome, '.gemini', 'antigravity', 'conversations', 'shared.pb'),
+        'convo-data',
+      );
+
+      const slot = { id: 'async-slot', nickname: 'Async Slot', isolationMode: 'isolated' as const };
+      const built = await ensureIsolatedProfileReady(slot, {
+        profilesRootDir: profilesRoot,
+        realHome: fakeRealHome,
+        shareConversationsAndProjects: true,
+        shareGlobalCustomizations: true,
+        symlinkShellConfig: true,
+      });
+
+      // Verify shared .cache/uv and .npm symlinks are established
+      expect(fs.lstatSync(path.join(built.profileHome, '.cache', 'uv')).isSymbolicLink()).toBe(true);
+      expect(fs.lstatSync(path.join(built.profileHome, '.npm')).isSymbolicLink()).toBe(true);
+
+      // Populate nested real files inside the slot to simulate runtime artifacts
+      const nestedDir = path.join(built.profileHome, 'Library', 'Application Support', 'Antigravity', 'Cache');
+      fs.mkdirSync(nestedDir, { recursive: true });
+      fs.writeFileSync(path.join(nestedDir, 'blob.bin'), 'cached-bytes');
+
+      const audits: string[] = [];
+      const { stagedPath, cleanupPromise } = await stageAndRemoveIsolatedProfileDirAsync(
+        slot,
+        profilesRoot,
+        {
+          realHome: fakeRealHome,
+          onAudit: (entry) => audits.push(`${entry.operation}:${entry.status}`),
+        },
+      );
+
+      // Immediately after staging resolves, profileHome is gone and stagedPath exists in .trash
+      expect(fs.existsSync(built.profileHome)).toBe(false);
+      expect(stagedPath).toBeTruthy();
+      expect(stagedPath!).toContain(path.join(fs.realpathSync(profilesRoot), '.trash'));
+
+      await cleanupPromise;
+
+      expect(fs.existsSync(stagedPath!)).toBe(false);
+      expect(audits).toContain('remove isolated profile dir:ok');
+
+      // Shared caches and conversations in fakeRealHome remain completely intact
+      expect(
+        fs.readFileSync(path.join(fakeRealHome, '.cache', 'uv', 'wheels', 'pkg.whl'), 'utf8'),
+      ).toBe('wheel-data');
+      expect(
+        fs.readFileSync(path.join(fakeRealHome, '.npm', '_cacache', 'index.json'), 'utf8'),
+      ).toBe('{"ok":true}');
+      expect(
+        fs.readFileSync(
+          path.join(fakeRealHome, '.gemini', 'antigravity', 'conversations', 'shared.pb'),
+          'utf8',
+        ),
+      ).toBe('convo-data');
+
+      // Verify startup trash cleanup removes leftover directories under <profilesRoot>/.trash/
+      const staleDir = path.join(profilesRoot, '.trash', 'stale-slot-123');
+      fs.mkdirSync(path.join(staleDir, 'nested'), { recursive: true });
+      fs.writeFileSync(path.join(staleDir, 'nested', 'old.dat'), 'old');
+
+      await cleanupStaleProfileTrash(profilesRoot);
+      expect(fs.existsSync(staleDir)).toBe(false);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  }, 20000);
 });
