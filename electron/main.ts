@@ -56,6 +56,7 @@ import {
   ensureIsolatedProfileReady,
   getProfileHomeDir,
   removeIsolatedProfileDir,
+  syncProfileConfigToHost,
 } from './envIsolation';
 import { generateNextAccountDefaults, ProfileStore } from './store';
 import { formatTrayMenuAccountLabel, formatTraySlotBadge } from './trayLabel';
@@ -694,6 +695,7 @@ async function restartAntigravityForAccount(
   target: AccountProfile,
   settings: AppSettings,
   envPreview: Record<string, string>,
+  options?: { preserveTargetConfig?: boolean },
 ): Promise<PostRestartHooksResult> {
   const m = getMessages(getResolvedLanguage()).main;
   if (!fs.existsSync(settings.antigravityAppPath)) {
@@ -701,13 +703,24 @@ async function restartAntigravityForAccount(
   }
 
   let preservedArgs: string[] = [];
+  let runningProfileHomeBeforeQuit: string | null = null;
   try {
     const runningProcs = await findAppProcessPids(settings.antigravityAppPath);
     preservedArgs = extractPreservedLaunchArgs(runningProcs);
+    if (runningProcs.length > 0) {
+      const statusBeforeQuit = await getAntigravityAppStatus(settings.antigravityAppPath);
+      runningProfileHomeBeforeQuit = statusBeforeQuit.runningProfileHome ?? null;
+    }
   } catch {
     preservedArgs = [];
+    runningProfileHomeBeforeQuit = null;
   }
   const launchArgs = mergeLaunchArgs(parseLaunchArgs(settings.extraLaunchArgs), preservedArgs);
+
+  const previousActiveAccount = store.getAccount(store.getActiveAccountId() ?? '');
+  const previousActiveHome = previousActiveAccount
+    ? getProfileHomeDir(previousActiveAccount, settings.profilesRootDir)
+    : null;
 
   workflowState = {
     ...workflowState,
@@ -719,6 +732,35 @@ async function restartAntigravityForAccount(
   await quitAppGracefully(settings.antigravityAppPath, { onAudit: recordAudit });
   appStatus = enrichAppStatusWithAccount(await getAntigravityAppStatus(settings.antigravityAppPath));
 
+  // Flush the previous account's software configuration back to the canonical host store
+  // after Antigravity has exited cleanly and persisted all in-memory settings to disk.
+  try {
+    if (options?.preserveTargetConfig) {
+      if (target.isolationMode === 'isolated') {
+        const targetHome = getProfileHomeDir(target, settings.profilesRootDir);
+        await syncProfileConfigToHost(targetHome, {
+          shareConversationsAndProjects: settings.shareConversationsAndProjects,
+          shareGlobalCustomizations: settings.shareGlobalCustomizations,
+          authoritative: false,
+          onAudit: recordAudit,
+        });
+      }
+    } else {
+      const sourceProfileHome = runningProfileHomeBeforeQuit ?? previousActiveHome;
+      const isAuthoritativeSource = Boolean(runningProfileHomeBeforeQuit);
+      if (sourceProfileHome) {
+        await syncProfileConfigToHost(sourceProfileHome, {
+          shareConversationsAndProjects: settings.shareConversationsAndProjects,
+          shareGlobalCustomizations: settings.shareGlobalCustomizations,
+          authoritative: isAuthoritativeSource,
+          onAudit: recordAudit,
+        });
+      }
+    }
+  } catch {
+    // Error details are already captured in the audit log; continue restarting the app.
+  }
+
   if (target.isolationMode === 'isolated') {
     await ensureIsolatedProfileReady(target, {
       profilesRootDir: settings.profilesRootDir,
@@ -726,6 +768,7 @@ async function restartAntigravityForAccount(
       shareGlobalCustomizations: settings.shareGlobalCustomizations,
       symlinkShellConfig: settings.symlinkShellConfig,
       isProfileInUse: false,
+      configSyncMode: options?.preserveTargetConfig ? 'sync-default' : 'pull-from-host',
       onAudit: recordAudit,
     });
   }
@@ -1046,7 +1089,10 @@ async function startQuickAddAccount(options?: {
   }
 }
 
-async function startSwitchAndRestart(input: SwitchStartInput): Promise<void> {
+async function startSwitchAndRestart(
+  input: SwitchStartInput,
+  internalOptions?: { preserveTargetConfig?: boolean },
+): Promise<void> {
   const m = getMessages(getResolvedLanguage()).main;
   if (isWorkflowRunning()) {
     throw new Error(m.operationInProgress);
@@ -1128,7 +1174,9 @@ async function startSwitchAndRestart(input: SwitchStartInput): Promise<void> {
 
     const latestTarget = store.getAccount(target.id) ?? target;
 
-    const hooksResult = await restartAntigravityForAccount(latestTarget, settings, built.envPreview);
+    const hooksResult = await restartAntigravityForAccount(latestTarget, settings, built.envPreview, {
+      preserveTargetConfig: internalOptions?.preserveTargetConfig,
+    });
     const hookWarning = formatHookWarningSuffix(hooksResult);
 
     workflowState = {
@@ -1730,6 +1778,18 @@ function startAppLifecycleMonitor(): void {
 
         if (!next.running) {
           handledMismatchRootPids.clear();
+          if (prev?.running && prev.runningProfileHome && !isWorkflowRunning()) {
+            try {
+              await syncProfileConfigToHost(prev.runningProfileHome, {
+                shareConversationsAndProjects: settings.shareConversationsAndProjects,
+                shareGlobalCustomizations: settings.shareGlobalCustomizations,
+                authoritative: true,
+                onAudit: recordAudit,
+              });
+            } catch {
+              // Error already captured in audit log
+            }
+          }
         }
 
         if (changed) {
@@ -1766,7 +1826,10 @@ function startAppLifecycleMonitor(): void {
                   status: 'ok',
                   detail: `detected=${next.runningProfileHome} -> restoring ${activeAccount.nickname}`,
                 });
-                void startSwitchAndRestart({ accountId: activeAccount.id });
+                void startSwitchAndRestart(
+                  { accountId: activeAccount.id },
+                  { preserveTargetConfig: true },
+                );
               }
             }
           }

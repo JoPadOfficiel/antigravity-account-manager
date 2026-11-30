@@ -7,7 +7,7 @@
   </p>
   <p>
     <a href="https://github.com/feiyuggg/antigravity-account-manager/releases/latest">
-      <img src="https://img.shields.io/badge/release-v1.2.1-2563eb?style=flat-square" alt="Latest Release v1.2.1" />
+      <img src="https://img.shields.io/badge/release-v1.2.2-2563eb?style=flat-square" alt="Latest Release v1.2.2" />
     </a>
     <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-0f172a?style=flat-square" alt="macOS | Windows | Linux" />
     <img src="https://img.shields.io/badge/auth-official%20agy%20acp-10b981?style=flat-square" alt="Official agy acp" />
@@ -29,7 +29,7 @@
 </div>
 
 > [!TIP]
-> **Download the latest release (`v1.2.1`)**: visit [GitHub Releases (Latest)](https://github.com/feiyuggg/antigravity-account-manager/releases/latest), browse [All Releases](https://github.com/feiyuggg/antigravity-account-manager/releases), or jump directly to the [platform download table](#download).
+> **Download the latest release (`v1.2.2`)**: visit [GitHub Releases (Latest)](https://github.com/feiyuggg/antigravity-account-manager/releases/latest), browse [All Releases](https://github.com/feiyuggg/antigravity-account-manager/releases), or jump directly to the [platform download table](#download).
 
 Antigravity Account Manager lets you switch between multiple Google Antigravity accounts in one click **without signing in again every time**. It isolates each account's OS-specific runtime environment (macOS `HOME` / `CFFIXED_USER_HOME` + dedicated Keychain, Windows `USERPROFILE` / `APPDATA` / `LOCALAPPDATA`, Linux `HOME` / `XDG_*`), authenticates exclusively via the official `agy acp` CLI, and seamlessly preserves your conversation history, projects, MCP configs, skills, and plugins across slots.
 
@@ -64,8 +64,8 @@ Antigravity Account Manager lets you switch between multiple Google Antigravity 
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h3>Seamless Data & Plugin Continuity</h3>
-      Safely syncs and shares non-credential data across slots: <code>conversations</code>, <code>brain</code>, <code>annotations</code>, <code>scratch</code>, <code>chapter_titles</code>, <code>conversation_summaries.db</code>, <code>agyhub_summaries_proto.pb</code>, <code>projects</code>, <code>mcp_config.json</code>, global <code>skills</code> / <code>plugins</code> / <code>rules</code>, plus <code>obsidian-prism</code> telemetry and <code>0600</code> regular-file config sync. Credentials are never shared.
+      <h3>Seamless Software Config, Data &amp; Plugin Continuity</h3>
+      Automatically syncs the previous account's non-credential software configuration (<code>config.json</code> <code>userSettings</code> / plugin &amp; sidecar toggles, <code>app_storage.json</code> UI preferences, <code>window_state.json</code>, <code>antigravity_state.pbtxt</code>, <code>GEMINI.md</code>, IDE <code>User/</code> settings) plus shared <code>conversations</code>, <code>brain</code>, <code>annotations</code>, <code>scratch</code>, <code>chapter_titles</code>, <code>conversation_summaries.db</code>, <code>agyhub_summaries_proto.pb</code>, <code>projects</code>, <code>mcp_config.json</code>, global <code>skills</code> / <code>plugins</code> / <code>rules</code>, and <code>obsidian-prism</code> telemetry across switches, while keeping credentials and login identity strictly isolated.
     </td>
     <td width="50%" valign="top">
       <h3>Reopen Guard & Runtime Detection</h3>
@@ -98,16 +98,16 @@ Antigravity Account Manager lets you switch between multiple Google Antigravity 
 
 ## Download
 
-Browse the [Latest Release (`v1.2.1`)](https://github.com/feiyuggg/antigravity-account-manager/releases/latest), view the [`v1.2.1` Release Notes](https://github.com/feiyuggg/antigravity-account-manager/releases/tag/v1.2.1), check [All Releases](https://github.com/feiyuggg/antigravity-account-manager/releases), or download directly below:
+Browse the [Latest Release (`v1.2.2`)](https://github.com/feiyuggg/antigravity-account-manager/releases/latest), view the [`v1.2.2` Release Notes](https://github.com/feiyuggg/antigravity-account-manager/releases/tag/v1.2.2), check [All Releases](https://github.com/feiyuggg/antigravity-account-manager/releases), or download directly below:
 
 | Platform / Architecture | Package | Notes |
 | :--- | :--- | :--- |
-| **macOS** (`arm64` Apple Silicon) | [Antigravity-Account-Manager-1.2.1-macOS-arm64.dmg](https://github.com/feiyuggg/antigravity-account-manager/releases/download/v1.2.1/Antigravity-Account-Manager-1.2.1-macOS-arm64.dmg) | Recommended — open and drag to `Applications` |
-| **macOS** (`arm64` Apple Silicon) | [Antigravity-Account-Manager-1.2.1-macOS-arm64.zip](https://github.com/feiyuggg/antigravity-account-manager/releases/download/v1.2.1/Antigravity-Account-Manager-1.2.1-macOS-arm64.zip) | Portable archive, extract and run |
-| **Windows** (`x64` Portable) | [Antigravity-Account-Manager-1.2.1-Windows-x64.zip](https://github.com/feiyuggg/antigravity-account-manager/releases/download/v1.2.1/Antigravity-Account-Manager-1.2.1-Windows-x64.zip) | Extract and run `Antigravity Account Manager.exe` |
-| **Linux** (`x64` / x86_64) | [Antigravity-Account-Manager-1.2.1-Linux-x64.tar.gz](https://github.com/feiyuggg/antigravity-account-manager/releases/download/v1.2.1/Antigravity-Account-Manager-1.2.1-Linux-x64.tar.gz) | Extract, run `./antigravity-account-manager` (optional `./install-desktop.sh`) |
-| **Linux** (`arm64`) | [Antigravity-Account-Manager-1.2.1-Linux-arm64.tar.gz](https://github.com/feiyuggg/antigravity-account-manager/releases/download/v1.2.1/Antigravity-Account-Manager-1.2.1-Linux-arm64.tar.gz) | Extract, run `./antigravity-account-manager` (optional `./install-desktop.sh`) |
-| **Checksums** | [SHA256SUMS.txt](https://github.com/feiyuggg/antigravity-account-manager/releases/download/v1.2.1/SHA256SUMS.txt) | `SHA-256` verification manifest |
+| **macOS** (`arm64` Apple Silicon) | [Antigravity-Account-Manager-1.2.2-macOS-arm64.dmg](https://github.com/feiyuggg/antigravity-account-manager/releases/download/v1.2.2/Antigravity-Account-Manager-1.2.2-macOS-arm64.dmg) | Recommended — open and drag to `Applications` |
+| **macOS** (`arm64` Apple Silicon) | [Antigravity-Account-Manager-1.2.2-macOS-arm64.zip](https://github.com/feiyuggg/antigravity-account-manager/releases/download/v1.2.2/Antigravity-Account-Manager-1.2.2-macOS-arm64.zip) | Portable archive, extract and run |
+| **Windows** (`x64` Portable) | [Antigravity-Account-Manager-1.2.2-Windows-x64.zip](https://github.com/feiyuggg/antigravity-account-manager/releases/download/v1.2.2/Antigravity-Account-Manager-1.2.2-Windows-x64.zip) | Extract and run `Antigravity Account Manager.exe` |
+| **Linux** (`x64` / x86_64) | [Antigravity-Account-Manager-1.2.2-Linux-x64.tar.gz](https://github.com/feiyuggg/antigravity-account-manager/releases/download/v1.2.2/Antigravity-Account-Manager-1.2.2-Linux-x64.tar.gz) | Extract, run `./antigravity-account-manager` (optional `./install-desktop.sh`) |
+| **Linux** (`arm64`) | [Antigravity-Account-Manager-1.2.2-Linux-arm64.tar.gz](https://github.com/feiyuggg/antigravity-account-manager/releases/download/v1.2.2/Antigravity-Account-Manager-1.2.2-Linux-arm64.tar.gz) | Extract, run `./antigravity-account-manager` (optional `./install-desktop.sh`) |
+| **Checksums** | [SHA256SUMS.txt](https://github.com/feiyuggg/antigravity-account-manager/releases/download/v1.2.2/SHA256SUMS.txt) | `SHA-256` verification manifest |
 
 <details>
 <summary>First-launch OS security prompts (macOS / Windows / Linux)</summary>

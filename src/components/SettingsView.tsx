@@ -410,9 +410,9 @@ export function SettingsView({
             <div className="setting-title">{s.shareGlobalTitle}</div>
             <div className="setting-desc">
               {s.shareGlobalDescPrefix}
-              <code>~/.gemini/config/</code>
+              <code>config.json</code>, <code>app_storage.json</code>, <code>window_state.json</code>
               {s.shareGlobalDescMiddle}
-              <code>skills</code>, <code>plugins</code>, <code>rules</code>
+              <code>skills</code>, <code>plugins</code>, <code>rules</code>, <code>GEMINI.md</code>
               {s.shareGlobalDescSuffix}
             </div>
           </div>

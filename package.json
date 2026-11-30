@@ -1,6 +1,6 @@
 {
   "name": "antigravity-account-manager",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "private": true,
   "description": "Cross-platform Electron account manager for Google Antigravity using environment isolation and exclusive agy acp authentication",
   "author": "feiyuggg",

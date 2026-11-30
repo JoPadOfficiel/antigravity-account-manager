@@ -206,10 +206,10 @@ const zhMessages = {
     autoRestoreTitle: '保持已选账号（手动重开 Antigravity 时自动恢复当前槽位）',
     autoRestoreDesc:
       '当本工具在托盘/后台运行时，如果你退出后又从桌面快捷方式或应用菜单手动打开 Antigravity（系统默认会回到原生环境），将自动切回当前激活的隔离槽位并带上启动参数与插件（关闭后仅提示状态不一致）。',
-    shareGlobalTitle: '共享全局 Skills / Plugins / Rules',
-    shareGlobalDescPrefix: '将主目录 ',
-    shareGlobalDescMiddle: ' 下的 ',
-    shareGlobalDescSuffix: ' 软链接到隔离槽位中，确保切换账号后扩展能力保持一致（绝不共享登录态目录）。',
+    shareGlobalTitle: '跨账号同步软件配置与全局 Skills / Plugins / Rules（推荐）',
+    shareGlobalDescPrefix: '切号时自动同步上一账号的软件偏好、插件开关、界面与窗口状态（',
+    shareGlobalDescMiddle: ' 及 ',
+    shareGlobalDescSuffix: '），确保切换账号后所有软件配置与扩展能力无缝延续（绝不共享登录凭据或账号标识）。',
     shareShellTitle: '共享终端与 Git 基础配置',
     shareShellDescPrefix: '在隔离槽位中软链接 ',
     shareShellDescSuffix: ' 等开发配置，防止隔离 HOME 后终端或 Git 丢失习惯设置。',
@@ -582,10 +582,12 @@ const enMessages: AppMessages = {
     autoRestoreTitle: 'Keep Selected Account (Auto-Restore on Manual Reopen)',
     autoRestoreDesc:
       'When running in background/tray, if you quit Antigravity and reopen it manually from Dock/Start Menu (falling back to default profile), automatically restore the active slot with its flags and hooks.',
-    shareGlobalTitle: 'Share Global Skills / Plugins / Rules',
-    shareGlobalDescPrefix: 'Symlinks ',
-    shareGlobalDescMiddle: ' subfolders ',
-    shareGlobalDescSuffix: ' into isolated slots to keep extensions consistent without sharing auth state.',
+    shareGlobalTitle: 'Sync App Config & Global Skills / Plugins / Rules (Recommended)',
+    shareGlobalDescPrefix:
+      'Automatically syncs the previous account’s software preferences, plugin toggles, UI & window state (',
+    shareGlobalDescMiddle: ' and ',
+    shareGlobalDescSuffix:
+      ') across account switches so settings and extensions stay intact (auth credentials and login identity remain isolated).',
     shareShellTitle: 'Share Shell & Git Base Config',
     shareShellDescPrefix: 'Symlinks developer configs such as ',
     shareShellDescSuffix: ' into isolated HOME directories so terminal tools keep working naturally.',

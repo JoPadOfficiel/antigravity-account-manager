@@ -8,8 +8,11 @@ import { AcpClient } from '../electron/acp/client';
 import {
   buildProfileEnv,
   ensureIsolatedProfileReady,
+  mergeAntigravityStatePbtxt,
   removeIsolatedProfileDir,
+  syncProfileConfigToHost,
 } from '../electron/envIsolation';
+import { resolveAntigravityUserDataDir } from '../electron/antigravityApp';
 
 describe('Environment isolation & keychain separation', () => {
   it('isolates HOME, CFFIXED_USER_HOME, and Keychain while sharing conversations & projects safely', async () => {
@@ -541,5 +544,523 @@ describe('Environment isolation & keychain separation', () => {
     });
     expect(winSysBuilt.envPreview.USERPROFILE).toBe(winSysBuilt.profileHome);
     expect(winSysBuilt.envPreview.AGY_PROFILE_MODE).toBe('system');
+  });
+
+  it('preserves previous account software configuration across isolated-to-isolated and isolated-to-system switches without leaking identity or auth data', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-cfg-sync-'));
+    const fakeRealHome = path.join(tmpRoot, 'real-home');
+    const profilesRoot = path.join(tmpRoot, 'profiles');
+    const platform = process.platform;
+
+    try {
+      const realGeminiDir = path.join(fakeRealHome, '.gemini');
+      const realConfigDir = path.join(realGeminiDir, 'config');
+      const realAntigravityDir = path.join(realGeminiDir, 'antigravity');
+      const realUserDataDir = resolveAntigravityUserDataDir(fakeRealHome, platform);
+
+      fs.mkdirSync(realConfigDir, { recursive: true });
+      fs.mkdirSync(realAntigravityDir, { recursive: true });
+      fs.mkdirSync(path.join(realUserDataDir, 'User'), { recursive: true });
+
+      // Seed canonical host software settings + sensitive/account fields
+      fs.writeFileSync(
+        path.join(realConfigDir, 'config.json'),
+        JSON.stringify({
+          plugins: {
+            'obsidian-prism': { enabled: true },
+            swarm: { enabled: true },
+          },
+          sidecars: {
+            'obsidian-prism/daemon': { projectId: 'host-prism', schemaVersion: 1 },
+          },
+          userSettings: {
+            themeMode: 'THEME_MODE_DARK',
+            enableSoundsForSpecialEvents: true,
+            verboseConversationSteps: true,
+            permissionPreset: 'AGENT_PERMISSION_PRESET_BALANCED',
+            accountEmail: 'owner@example.com',
+            oauthToken: 'host-secret-token',
+          },
+          auth: { refreshToken: 'host-refresh' },
+        }),
+        'utf8',
+      );
+      fs.writeFileSync(
+        path.join(realConfigDir, 'mcp_config.json'),
+        JSON.stringify({ mcpServers: { initial: { command: 'node' } } }),
+        'utf8',
+      );
+      fs.writeFileSync(
+        path.join(realConfigDir, 'obsidian-prism-thought.json'),
+        JSON.stringify({ mode: 'compact' }),
+        'utf8',
+      );
+      fs.writeFileSync(path.join(realGeminiDir, 'GEMINI.md'), '# Initial global rules\n', 'utf8');
+      fs.writeFileSync(
+        path.join(realGeminiDir, 'settings.json'),
+        JSON.stringify({
+          mcpServers: { pencil: { command: '/usr/local/bin/pencil' } },
+          hooks: { SessionStart: [{ matcher: '*' }] },
+          security: { auth: { selectedType: 'oauth-personal' } },
+        }),
+        'utf8',
+      );
+      fs.writeFileSync(
+        path.join(realAntigravityDir, 'antigravity_state.pbtxt'),
+        [
+          'post_onboarding: {',
+          '  completed_steps: POST_ONBOARDING_STEP_TYPE_MANAGER_WELCOME',
+          '}',
+          'seen_nuxs: {',
+          '  uids: 24',
+          '  uids: 27',
+          '}',
+          'agent_onboarding_completed: AGENT_ONBOARDING_STATE_COMPLETED',
+          'last_selected_agent_model: MODEL_PLACEHOLDER_M500',
+          'installation_uuid: "real-host-uuid"',
+        ].join('\n') + '\n',
+        'utf8',
+      );
+      fs.writeFileSync(
+        path.join(realAntigravityDir, 'agyhub_summaries_proto.pb'),
+        'proto-initial',
+        'utf8',
+      );
+      fs.writeFileSync(
+        path.join(realUserDataDir, 'app_storage.json'),
+        JSON.stringify({
+          sendMessageShortcut: 'modEnter',
+          keepComputerAwake: 'true',
+          sidebarWidth: '357',
+          projectsOrder: '["p1"]',
+          'agy.onboarding.lastLoginUsername': 'owner@example.com',
+          'agy.onboarding.lastLoginIsGcpTos': 'false',
+          'jetski.browser.history.persist:hub': 'secret-history',
+          'antigravity-multi-conversation-layout-v3-old': '{"focusedPaneId":"pane-1"}',
+        }),
+        'utf8',
+      );
+      fs.writeFileSync(
+        path.join(realUserDataDir, 'window_state.json'),
+        JSON.stringify({ x: 100, y: 100, width: 1600, height: 1000, isMaximized: false }),
+        'utf8',
+      );
+      fs.writeFileSync(
+        path.join(realUserDataDir, 'User', 'settings.json'),
+        JSON.stringify({ 'editor.fontSize': 14 }),
+        'utf8',
+      );
+
+      const slotA = { id: 'slot-a', nickname: 'Account A', isolationMode: 'isolated' as const };
+      const slotB = { id: 'slot-b', nickname: 'Account B', isolationMode: 'isolated' as const };
+
+      // 1) First initialize Slot A: inherits all non-secret settings from realHome
+      const builtA = await ensureIsolatedProfileReady(slotA, {
+        profilesRootDir: profilesRoot,
+        realHome: fakeRealHome,
+        shareConversationsAndProjects: true,
+        shareGlobalCustomizations: true,
+        symlinkShellConfig: false,
+        platform,
+      });
+
+      const slotACfgPath = path.join(builtA.profileHome, '.gemini', 'config', 'config.json');
+      const slotAUserDataDir = resolveAntigravityUserDataDir(builtA.profileHome, platform);
+      const slotAAppStoragePath = path.join(slotAUserDataDir, 'app_storage.json');
+      const slotAStatePath = path.join(
+        builtA.profileHome,
+        '.gemini',
+        'antigravity',
+        'antigravity_state.pbtxt',
+      );
+
+      const initialSlotACfg = JSON.parse(fs.readFileSync(slotACfgPath, 'utf8'));
+      expect(initialSlotACfg.userSettings.themeMode).toBe('THEME_MODE_DARK');
+      expect(initialSlotACfg.userSettings.enableSoundsForSpecialEvents).toBe(true);
+      expect(initialSlotACfg.userSettings.accountEmail).toBeUndefined();
+      expect(initialSlotACfg.userSettings.oauthToken).toBeUndefined();
+      expect(initialSlotACfg.auth).toBeUndefined();
+
+      const initialSlotAStorage = JSON.parse(fs.readFileSync(slotAAppStoragePath, 'utf8'));
+      expect(initialSlotAStorage.sendMessageShortcut).toBe('modEnter');
+      expect(initialSlotAStorage['agy.onboarding.lastLoginUsername']).toBeUndefined();
+      expect(initialSlotAStorage['jetski.browser.history.persist:hub']).toBeUndefined();
+
+      const initialSlotAState = fs.readFileSync(slotAStatePath, 'utf8');
+      expect(initialSlotAState).not.toContain('real-host-uuid');
+      expect(initialSlotAState).toContain('MODEL_PLACEHOLDER_M500');
+
+      const initialSlotAGeminiSettings = JSON.parse(
+        fs.readFileSync(path.join(builtA.profileHome, '.gemini', 'settings.json'), 'utf8'),
+      );
+      expect(initialSlotAGeminiSettings.mcpServers.pencil.command).toBe('/usr/local/bin/pencil');
+      expect(initialSlotAGeminiSettings.security).toBeUndefined();
+
+      // 2) Pre-populate Slot B with its own account identity & local auth keys
+      const builtB = await ensureIsolatedProfileReady(slotB, {
+        profilesRootDir: profilesRoot,
+        realHome: fakeRealHome,
+        shareConversationsAndProjects: true,
+        shareGlobalCustomizations: true,
+        symlinkShellConfig: false,
+        platform,
+      });
+      const slotBUserDataDir = resolveAntigravityUserDataDir(builtB.profileHome, platform);
+      const slotBAppStoragePath = path.join(slotBUserDataDir, 'app_storage.json');
+      const slotBCfgPath = path.join(builtB.profileHome, '.gemini', 'config', 'config.json');
+      const slotBStatePath = path.join(
+        builtB.profileHome,
+        '.gemini',
+        'antigravity',
+        'antigravity_state.pbtxt',
+      );
+      fs.writeFileSync(
+        slotBAppStoragePath,
+        JSON.stringify({
+          sendMessageShortcut: 'modEnter',
+          'agy.onboarding.lastLoginUsername': 'beta@gmail.com',
+          'agy.onboarding.lastLoginIsGcpTos': 'true',
+        }),
+        'utf8',
+      );
+      fs.writeFileSync(
+        slotBCfgPath,
+        JSON.stringify({
+          ...JSON.parse(fs.readFileSync(slotBCfgPath, 'utf8')),
+          auth: { refreshToken: 'beta-local-secret' },
+        }),
+        'utf8',
+      );
+      fs.writeFileSync(
+        slotBStatePath,
+        `${fs.readFileSync(slotBStatePath, 'utf8')}installation_uuid: "slot-b-uuid"\n`,
+        'utf8',
+      );
+
+      // 3) Simulate user editing software configuration while running Account A
+      fs.writeFileSync(
+        slotACfgPath,
+        JSON.stringify({
+          plugins: {
+            'obsidian-prism': { enabled: false },
+            swarm: { enabled: true },
+            'chrome-devtools-plugin': { enabled: true },
+          },
+          sidecars: {
+            'obsidian-prism/daemon': { projectId: 'host-prism', schemaVersion: 1 },
+          },
+          userSettings: {
+            themeMode: 'THEME_MODE_LIGHT',
+            enableSoundsForSpecialEvents: false,
+            permissionPreset: 'AGENT_PERMISSION_PRESET_TURBO',
+            // verboseConversationSteps intentionally deleted/reset in Slot A
+          },
+        }),
+        'utf8',
+      );
+      fs.writeFileSync(
+        slotAAppStoragePath,
+        JSON.stringify({
+          sendMessageShortcut: 'enter',
+          keepComputerAwake: 'false',
+          defaultLinkOpenTarget: 'external',
+          sidebarWidth: '412',
+          projectsOrder: '["p2","p1"]',
+          'agy.onboarding.lastLoginUsername': 'alpha@gmail.com',
+          'agy.onboarding.lastLoginIsGcpTos': 'true',
+          'antigravity-multi-conversation-layout-v3-new': '{"focusedPaneId":"pane-2"}',
+        }),
+        'utf8',
+      );
+      fs.writeFileSync(
+        path.join(slotAUserDataDir, 'window_state.json'),
+        JSON.stringify({ x: 10, y: 20, width: 1920, height: 1080, isMaximized: true }),
+        'utf8',
+      );
+      fs.writeFileSync(
+        slotAStatePath,
+        [
+          'post_onboarding: {',
+          '  completed_steps: POST_ONBOARDING_STEP_TYPE_ADD_WORKSPACE',
+          '}',
+          'seen_nuxs: {',
+          '  uids: 99',
+          '}',
+          'agent_onboarding_completed: AGENT_ONBOARDING_STATE_COMPLETED',
+          'last_selected_agent_model: MODEL_PLACEHOLDER_M999',
+          'installation_uuid: "slot-a-uuid"',
+          'product_skin: PRODUCT_SKIN_DEVELOPER',
+        ].join('\n') + '\n',
+        'utf8',
+      );
+      fs.writeFileSync(
+        path.join(builtA.profileHome, '.gemini', 'config', 'obsidian-prism-thought.json'),
+        JSON.stringify({ mode: 'expanded' }),
+        'utf8',
+      );
+      fs.writeFileSync(
+        path.join(slotAUserDataDir, 'User', 'settings.json'),
+        JSON.stringify({ 'editor.fontSize': 16 }),
+        'utf8',
+      );
+      // Simulate atomic write replacing symlinks with regular files in Slot A
+      const slotAMcp = path.join(builtA.profileHome, '.gemini', 'config', 'mcp_config.json');
+      fs.unlinkSync(slotAMcp);
+      fs.writeFileSync(
+        slotAMcp,
+        JSON.stringify({ mcpServers: { updatedInA: { command: 'npx' } } }),
+        'utf8',
+      );
+      const slotAGeminiMd = path.join(builtA.profileHome, '.gemini', 'GEMINI.md');
+      fs.unlinkSync(slotAGeminiMd);
+      fs.writeFileSync(slotAGeminiMd, '# Updated rules from Slot A\n', 'utf8');
+      const slotAProto = path.join(
+        builtA.profileHome,
+        '.gemini',
+        'antigravity',
+        'agyhub_summaries_proto.pb',
+      );
+      fs.unlinkSync(slotAProto);
+      fs.writeFileSync(slotAProto, 'proto-updated-in-slot-a', 'utf8');
+      // Add a new rule inside shared rules dir
+      fs.writeFileSync(
+        path.join(builtA.profileHome, '.gemini', 'config', 'rules', 'custom-rule.md'),
+        '# Custom rule\n',
+        'utf8',
+      );
+
+      // 4) Switch Account A -> Account B: flush A -> realHome, then pull realHome -> B
+      await syncProfileConfigToHost(builtA.profileHome, {
+        realHome: fakeRealHome,
+        shareConversationsAndProjects: true,
+        shareGlobalCustomizations: true,
+        authoritative: true,
+        platform,
+      });
+
+      await ensureIsolatedProfileReady(slotB, {
+        profilesRootDir: profilesRoot,
+        realHome: fakeRealHome,
+        shareConversationsAndProjects: true,
+        shareGlobalCustomizations: true,
+        symlinkShellConfig: false,
+        isProfileInUse: false,
+        configSyncMode: 'pull-from-host',
+        platform,
+      });
+
+      // Verify both realHome (System) and Slot B received every software setting from Slot A
+      const hostCfgAfter = JSON.parse(fs.readFileSync(path.join(realConfigDir, 'config.json'), 'utf8'));
+      const slotBCfgAfter = JSON.parse(fs.readFileSync(slotBCfgPath, 'utf8'));
+      for (const cfg of [hostCfgAfter, slotBCfgAfter]) {
+        expect(cfg.userSettings.themeMode).toBe('THEME_MODE_LIGHT');
+        expect(cfg.userSettings.enableSoundsForSpecialEvents).toBe(false);
+        expect(cfg.userSettings.permissionPreset).toBe('AGENT_PERMISSION_PRESET_TURBO');
+        expect(cfg.userSettings.verboseConversationSteps).toBeUndefined();
+        expect(cfg.plugins['obsidian-prism'].enabled).toBe(false);
+        expect(cfg.plugins['chrome-devtools-plugin'].enabled).toBe(true);
+      }
+      // Verify host & Slot B preserved their own sensitive/auth keys
+      expect(hostCfgAfter.userSettings.accountEmail).toBe('owner@example.com');
+      expect(hostCfgAfter.userSettings.oauthToken).toBe('host-secret-token');
+      expect(hostCfgAfter.auth.refreshToken).toBe('host-refresh');
+      expect(slotBCfgAfter.userSettings.accountEmail).toBeUndefined();
+      expect(slotBCfgAfter.auth.refreshToken).toBe('beta-local-secret');
+
+      // Verify app_storage.json synced UI preferences while preserving per-account login identity
+      const hostStorageAfter = JSON.parse(
+        fs.readFileSync(path.join(realUserDataDir, 'app_storage.json'), 'utf8'),
+      );
+      const slotBStorageAfter = JSON.parse(fs.readFileSync(slotBAppStoragePath, 'utf8'));
+      for (const storage of [hostStorageAfter, slotBStorageAfter]) {
+        expect(storage.sendMessageShortcut).toBe('enter');
+        expect(storage.keepComputerAwake).toBe('false');
+        expect(storage.defaultLinkOpenTarget).toBe('external');
+        expect(storage.sidebarWidth).toBe('412');
+        expect(storage.projectsOrder).toBe('["p2","p1"]');
+        expect(storage['antigravity-multi-conversation-layout-v3-old']).toBeTruthy();
+        expect(storage['antigravity-multi-conversation-layout-v3-new']).toBeTruthy();
+      }
+      expect(hostStorageAfter['agy.onboarding.lastLoginUsername']).toBe('owner@example.com');
+      expect(slotBStorageAfter['agy.onboarding.lastLoginUsername']).toBe('beta@gmail.com');
+      expect(slotBStorageAfter['agy.onboarding.lastLoginIsGcpTos']).toBe('true');
+
+      // Verify window_state.json, antigravity_state.pbtxt, Obsidian Prism, IDE User/settings.json
+      expect(
+        JSON.parse(fs.readFileSync(path.join(slotBUserDataDir, 'window_state.json'), 'utf8')).width,
+      ).toBe(1920);
+      expect(
+        JSON.parse(fs.readFileSync(path.join(slotBUserDataDir, 'User', 'settings.json'), 'utf8'))[
+          'editor.fontSize'
+        ],
+      ).toBe(16);
+      expect(
+        JSON.parse(
+          fs.readFileSync(
+            path.join(builtB.profileHome, '.gemini', 'config', 'obsidian-prism-thought.json'),
+            'utf8',
+          ),
+        ).mode,
+      ).toBe('expanded');
+
+      const hostStateAfter = fs.readFileSync(
+        path.join(realAntigravityDir, 'antigravity_state.pbtxt'),
+        'utf8',
+      );
+      const slotBStateAfter = fs.readFileSync(slotBStatePath, 'utf8');
+      expect(hostStateAfter).toContain('installation_uuid: "real-host-uuid"');
+      expect(slotBStateAfter).toContain('installation_uuid: "slot-b-uuid"');
+      for (const stateTxt of [hostStateAfter, slotBStateAfter]) {
+        expect(stateTxt).toContain('MODEL_PLACEHOLDER_M999');
+        expect(stateTxt).toContain('PRODUCT_SKIN_DEVELOPER');
+        expect(stateTxt).toContain('uids: 24');
+        expect(stateTxt).toContain('uids: 99');
+        expect(stateTxt).toContain('POST_ONBOARDING_STEP_TYPE_MANAGER_WELCOME');
+        expect(stateTxt).toContain('POST_ONBOARDING_STEP_TYPE_ADD_WORKSPACE');
+      }
+
+      // Verify atomic-write recovery for mcp_config.json, GEMINI.md, agyhub_summaries_proto.pb, rules
+      expect(
+        JSON.parse(
+          fs.readFileSync(
+            path.join(builtB.profileHome, '.gemini', 'config', 'mcp_config.json'),
+            'utf8',
+          ),
+        ).mcpServers.updatedInA.command,
+      ).toBe('npx');
+      expect(fs.readFileSync(path.join(builtB.profileHome, '.gemini', 'GEMINI.md'), 'utf8')).toBe(
+        '# Updated rules from Slot A\n',
+      );
+      expect(
+        fs.readFileSync(
+          path.join(builtB.profileHome, '.gemini', 'antigravity', 'agyhub_summaries_proto.pb'),
+          'utf8',
+        ),
+      ).toBe('proto-updated-in-slot-a');
+      expect(
+        fs.existsSync(
+          path.join(builtB.profileHome, '.gemini', 'config', 'rules', 'custom-rule.md'),
+        ),
+      ).toBe(true);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  }, 20000);
+
+  it('overlays legacy pre-upgrade isolated slot config onto host without wiping existing host settings', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-legacy-overlay-'));
+    const fakeRealHome = path.join(tmpRoot, 'real-home');
+    const legacySlotHome = path.join(tmpRoot, 'profiles', 'legacy-slot');
+    const platform = 'linux';
+
+    try {
+      fs.mkdirSync(path.join(fakeRealHome, '.gemini', 'config'), { recursive: true });
+      fs.mkdirSync(path.join(legacySlotHome, '.gemini', 'config'), { recursive: true });
+      // Also test mixed casing on Linux: host uses `Antigravity`, slot uses `antigravity`
+      const hostAppDir = path.join(fakeRealHome, '.config', 'Antigravity');
+      const slotAppDir = path.join(legacySlotHome, '.config', 'antigravity');
+      fs.mkdirSync(hostAppDir, { recursive: true });
+      fs.mkdirSync(slotAppDir, { recursive: true });
+
+      fs.writeFileSync(
+        path.join(fakeRealHome, '.gemini', 'config', 'config.json'),
+        JSON.stringify({
+          userSettings: {
+            themeMode: 'THEME_MODE_DARK',
+            enableSoundsForSpecialEvents: true,
+            orchestratorModel: 'MODEL_OLD',
+          },
+        }),
+        'utf8',
+      );
+      fs.writeFileSync(
+        path.join(hostAppDir, 'app_storage.json'),
+        JSON.stringify({
+          sendMessageShortcut: 'modEnter',
+          sidebarWidth: '357',
+        }),
+        'utf8',
+      );
+
+      // Legacy slot (no .agy-manager-config-synced marker) only has partial settings
+      fs.writeFileSync(
+        path.join(legacySlotHome, '.gemini', 'config', 'config.json'),
+        JSON.stringify({
+          userSettings: {
+            orchestratorModel: 'MODEL_NEW',
+          },
+        }),
+        'utf8',
+      );
+      fs.writeFileSync(
+        path.join(slotAppDir, 'app_storage.json'),
+        JSON.stringify({
+          defaultLinkOpenTarget: 'external',
+        }),
+        'utf8',
+      );
+
+      await syncProfileConfigToHost(legacySlotHome, {
+        realHome: fakeRealHome,
+        shareConversationsAndProjects: true,
+        shareGlobalCustomizations: true,
+        authoritative: true,
+        platform,
+      });
+
+      const mergedHostCfg = JSON.parse(
+        fs.readFileSync(path.join(fakeRealHome, '.gemini', 'config', 'config.json'), 'utf8'),
+      );
+      expect(mergedHostCfg.userSettings.orchestratorModel).toBe('MODEL_NEW');
+      expect(mergedHostCfg.userSettings.themeMode).toBe('THEME_MODE_DARK');
+      expect(mergedHostCfg.userSettings.enableSoundsForSpecialEvents).toBe(true);
+
+      const mergedHostStorage = JSON.parse(
+        fs.readFileSync(path.join(hostAppDir, 'app_storage.json'), 'utf8'),
+      );
+      expect(mergedHostStorage.defaultLinkOpenTarget).toBe('external');
+      expect(mergedHostStorage.sendMessageShortcut).toBe('modEnter');
+      expect(mergedHostStorage.sidebarWidth).toBe('357');
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('merges antigravity_state.pbtxt preserving destination installation_uuid and unioning NUX sets', () => {
+    const src = [
+      'post_onboarding: {',
+      '  completed_steps: STEP_B',
+      '}',
+      'seen_nuxs: {',
+      '  uids: 10',
+      '  uids: 20',
+      '}',
+      'last_selected_agent_model: MODEL_NEW',
+      'installation_uuid: "src-uuid"',
+      'auth_token: "should-strip"',
+    ].join('\n');
+    const dst = [
+      'post_onboarding: {',
+      '  completed_steps: STEP_A',
+      '}',
+      'seen_nuxs: {',
+      '  uids: 5',
+      '  uids: 10',
+      '}',
+      'installation_uuid: "dst-uuid"',
+      'product_skin: PRODUCT_SKIN_DEVELOPER',
+    ].join('\n');
+
+    const merged = mergeAntigravityStatePbtxt(src, dst);
+    expect(merged).toContain('installation_uuid: "dst-uuid"');
+    expect(merged).not.toContain('src-uuid');
+    expect(merged).not.toContain('should-strip');
+    expect(merged).toContain('MODEL_NEW');
+    expect(merged).toContain('PRODUCT_SKIN_DEVELOPER');
+    expect(merged).toContain('uids: 10');
+    expect(merged).toContain('uids: 20');
+    expect(merged).toContain('uids: 5');
+    expect(merged).toContain('completed_steps: STEP_A');
+    expect(merged).toContain('completed_steps: STEP_B');
   });
 });

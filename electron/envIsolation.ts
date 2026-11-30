@@ -6,6 +6,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import type { AccountProfile, AuditEntry } from '../shared/types';
 import { buildBaseEnv } from './acp/binary';
+import { resolveAntigravityUserDataDir } from './antigravityApp';
 
 const execFileAsync = promisify(execFile);
 
@@ -174,6 +175,7 @@ async function mergeAndLinkConversationSummaries(
   realAntigravityDir: string,
   profileAntigravityDir: string,
   deferIfSlotInUse = false,
+  authoritativeFromSlot = false,
 ): Promise<void> {
   const realDb = path.join(realAntigravityDir, 'conversation_summaries.db');
   const profileDb = path.join(profileAntigravityDir, 'conversation_summaries.db');
@@ -271,6 +273,19 @@ async function mergeAndLinkConversationSummaries(
           fs.rmSync(path.join(profileAntigravityDir, f), { force: true });
         }
         createCrossPlatformSymlink(realDb, profileDb, 'file');
+      }
+    }
+
+    const profileProtoStat = statRegularFile(profileProto);
+    const realProtoStat = statRegularFile(realProto);
+    if (profileProtoStat && profileProtoStat.size > 0) {
+      if (
+        authoritativeFromSlot ||
+        !realProtoStat ||
+        profileProtoStat.mtimeMs > realProtoStat.mtimeMs
+      ) {
+        fs.mkdirSync(realAntigravityDir, { recursive: true });
+        writeRegularBufferAtomic(realProto, fs.readFileSync(profileProto), 0o600);
       }
     }
 
@@ -427,11 +442,11 @@ function statRegularFile(filePath: string): fs.Stats | null {
   }
 }
 
-function writeRegularFileAtomic(filePath: string, content: string, mode = 0o600): void {
+function writeRegularBufferAtomic(filePath: string, content: Buffer, mode = 0o600): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const tmpPath = `${filePath}.tmp.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
   try {
-    fs.writeFileSync(tmpPath, content, { encoding: 'utf8', mode });
+    fs.writeFileSync(tmpPath, content, { mode });
     fs.chmodSync(tmpPath, mode);
     fs.renameSync(tmpPath, filePath);
   } catch (err) {
@@ -442,6 +457,10 @@ function writeRegularFileAtomic(filePath: string, content: string, mode = 0o600)
     }
     throw err;
   }
+}
+
+function writeRegularFileAtomic(filePath: string, content: string, mode = 0o600): void {
+  writeRegularBufferAtomic(filePath, Buffer.from(content, 'utf8'), mode);
 }
 
 function mergeDirectoryContentsRecursive(srcDir: string, dstDir: string): void {
@@ -534,6 +553,32 @@ function linkSharedDirWithMerge(realTargetDir: string, profileLinkPath: string):
   return true;
 }
 
+const CONFIG_SYNC_MARKER_FILENAME = '.agy-manager-config-synced';
+
+export type ProfileConfigSyncMode = 'sync-default' | 'pull-from-host';
+
+function collectPrismRegularConfigFilenames(
+  realConfigDir: string,
+  profileConfigDir: string,
+): string[] {
+  const names = new Set<string>(PRISM_REGULAR_CONFIG_FILES);
+  const dynamicPattern = /^obsidian-prism-[a-z0-9-]+\.json$/i;
+  for (const dir of [realConfigDir, profileConfigDir]) {
+    try {
+      if (!fs.existsSync(dir)) continue;
+      for (const entry of fs.readdirSync(dir)) {
+        if (entry === PRISM_USAGE_ROLLUP_CACHE_FILENAME) continue;
+        if (dynamicPattern.test(entry)) {
+          names.add(entry);
+        }
+      }
+    } catch {
+      // ignore unreadable dir
+    }
+  }
+  return Array.from(names);
+}
+
 /**
  * Sync Obsidian Prism JSON configs as regular `0o600` files (never symlinks,
  * because Obsidian Prism enforces anti-symlink checks on `.gemini/config/obsidian-prism-*.json`).
@@ -541,35 +586,58 @@ function linkSharedDirWithMerge(realTargetDir: string, profileLinkPath: string):
 function syncPrismRegularConfigFiles(
   realConfigDir: string,
   profileConfigDir: string,
-  isProfileInUse: boolean,
+  options: {
+    isProfileInUse: boolean;
+    direction?: 'bidirectional' | 'to-host' | 'to-slot';
+    authoritative?: boolean;
+  },
 ): void {
-  for (const filename of PRISM_REGULAR_CONFIG_FILES) {
+  const direction = options.direction ?? 'bidirectional';
+  const filenames = collectPrismRegularConfigFilenames(realConfigDir, profileConfigDir);
+
+  for (const filename of filenames) {
     const realFile = path.join(realConfigDir, filename);
     const profileFile = path.join(profileConfigDir, filename);
 
-    unlinkIfSymlink(profileFile);
+    if (!options.isProfileInUse) {
+      unlinkIfSymlink(profileFile);
+    }
 
     let realStat = statRegularFile(realFile);
     let profileStat = statRegularFile(profileFile);
 
-    if (!isProfileInUse && profileStat && profileStat.size > 0) {
-      if (!realStat || profileStat.mtimeMs > realStat.mtimeMs) {
+    if (
+      (direction === 'bidirectional' || direction === 'to-host') &&
+      !options.isProfileInUse &&
+      profileStat &&
+      profileStat.size > 0
+    ) {
+      const shouldPush =
+        Boolean(options.authoritative) || !realStat || profileStat.mtimeMs > realStat.mtimeMs;
+      if (shouldPush) {
         const content = fs.readFileSync(profileFile, 'utf8');
-        writeRegularFileAtomic(realFile, content, 0o600);
-        realStat = statRegularFile(realFile);
+        const realContent = realStat ? fs.readFileSync(realFile, 'utf8') : null;
+        if (realContent !== content) {
+          writeRegularFileAtomic(realFile, content, 0o600);
+          realStat = statRegularFile(realFile);
+        }
       }
     }
 
-    if (realStat) {
+    if ((direction === 'bidirectional' || direction === 'to-slot') && realStat) {
       const shouldCopyToSlot =
         !profileStat ||
-        (!isProfileInUse &&
-          (profileStat.size === 0 ||
+        (!options.isProfileInUse &&
+          (Boolean(options.authoritative) ||
+            profileStat.size === 0 ||
             realStat.mtimeMs > profileStat.mtimeMs ||
             realStat.size !== profileStat.size));
       if (shouldCopyToSlot) {
         const content = fs.readFileSync(realFile, 'utf8');
-        writeRegularFileAtomic(profileFile, content, 0o600);
+        const profileContent = profileStat ? fs.readFileSync(profileFile, 'utf8') : null;
+        if (profileContent !== content) {
+          writeRegularFileAtomic(profileFile, content, 0o600);
+        }
       }
     }
   }
@@ -694,70 +762,585 @@ function readJsonObjectRegular(filePath: string): Record<string, unknown> | null
   }
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+const SENSITIVE_KEY_EXACT = new Set([
+  'auth',
+  'oauth',
+  'token',
+  'tokens',
+  'accesstoken',
+  'refreshtoken',
+  'idtoken',
+  'secret',
+  'secrets',
+  'credential',
+  'credentials',
+  'password',
+  'passwd',
+  'cookie',
+  'cookies',
+  'apikey',
+  'privatekey',
+  'accountemail',
+  'useremail',
+  'email',
+  'security',
+]);
+
+function isSensitiveConfigKey(key: string): boolean {
+  const lower = key.toLowerCase();
+  if (SENSITIVE_KEY_EXACT.has(lower)) return true;
+  return /(?:oauth|accesstoken|refreshtoken|idtoken|apikey|privatekey|clientsecret|password|passwd|credential|accountemail|useremail|lastlogin|loginusername|cookies?)/i.test(
+    key,
+  );
+}
+
+function sanitizeConfigObject(obj: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (isSensitiveConfigKey(k)) continue;
+    out[k] = sanitizeConfigValue(v);
+  }
+  return out;
+}
+
+function sanitizeConfigValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeConfigValue(item));
+  }
+  if (isPlainObject(value)) {
+    return sanitizeConfigObject(value);
+  }
+  return value;
+}
+
+function extractSensitiveEntries(obj: Record<string, unknown> | null): Record<string, unknown> {
+  if (!obj) return {};
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (isSensitiveConfigKey(k)) {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+function writeJsonIfChanged(filePath: string, obj: Record<string, unknown>, mode = 0o600): void {
+  const nextRaw = JSON.stringify(obj, null, 2) + '\n';
+  try {
+    if (statRegularFile(filePath)) {
+      const prevRaw = fs.readFileSync(filePath, 'utf8');
+      if (prevRaw === nextRaw) {
+        return;
+      }
+    }
+  } catch {
+    // proceed to write
+  }
+  writeRegularFileAtomic(filePath, nextRaw, mode);
+}
+
 /**
- * Sync ONLY non-secret `plugins` and `sidecars` enablement metadata from `realHome/.gemini/config/config.json`
- * into an isolated slot's `.gemini/config/config.json` so native plugin sidecars (such as `obsidian-prism/daemon`)
- * auto-start in newly created slots. Never reads or copies auth/account/userSettings fields.
+ * Sync non-secret Antigravity software configuration in `.gemini/config/config.json`
+ * (`plugins`, `sidecars`, and sanitized `userSettings`) between `srcConfigDir` and `dstConfigDir`.
+ * Strictly strips any auth/account/email/token/secret fields and preserves any local sensitive
+ * or non-allowlisted fields in destination.
  */
-function syncHostPluginEnablement(realConfigDir: string, profileConfigDir: string): void {
-  const realCfgPath = path.join(realConfigDir, 'config.json');
-  const profileCfgPath = path.join(profileConfigDir, 'config.json');
-  if (fs.existsSync(profileCfgPath)) {
+function syncGeminiConfigJson(
+  srcConfigDir: string,
+  dstConfigDir: string,
+  options: {
+    authoritative: boolean;
+    replaceKeys: boolean;
+    realConfigDir: string;
+  },
+): void {
+  const srcCfgPath = path.join(srcConfigDir, 'config.json');
+  const dstCfgPath = path.join(dstConfigDir, 'config.json');
+
+  const srcStat = statRegularFile(srcCfgPath);
+  if (!srcStat) return;
+
+  if (fs.existsSync(dstCfgPath)) {
     try {
-      if (fs.lstatSync(profileCfgPath).isSymbolicLink()) return;
+      if (fs.lstatSync(dstCfgPath).isSymbolicLink()) return;
     } catch {
       return;
     }
   }
 
-  const realObj = readJsonObjectRegular(realCfgPath);
-  if (!realObj) return;
+  const srcObj = readJsonObjectRegular(srcCfgPath);
+  if (!srcObj) return;
 
-  const realPlugins =
-    realObj.plugins && typeof realObj.plugins === 'object' && !Array.isArray(realObj.plugins)
-      ? (realObj.plugins as Record<string, unknown>)
-      : null;
-  const realSidecars =
-    realObj.sidecars && typeof realObj.sidecars === 'object' && !Array.isArray(realObj.sidecars)
-      ? (realObj.sidecars as Record<string, unknown>)
-      : null;
-  if (!realPlugins && !realSidecars) return;
+  const dstStat = statRegularFile(dstCfgPath);
+  const dstObj = readJsonObjectRegular(dstCfgPath) ?? {};
+  const srcIsNewer = !dstStat || srcStat.mtimeMs > dstStat.mtimeMs;
+  const shouldOverwriteValues = options.authoritative || srcIsNewer;
 
-  const slotObj = readJsonObjectRegular(profileCfgPath) ?? {};
-  let changed = false;
+  const srcPlugins = isPlainObject(srcObj.plugins) ? sanitizeConfigObject(srcObj.plugins) : null;
+  const srcSidecars = isPlainObject(srcObj.sidecars) ? sanitizeConfigObject(srcObj.sidecars) : null;
+  const hasSrcUserSettings = isPlainObject(srcObj.userSettings);
+  const sanitizedSrcUserSettings = hasSrcUserSettings
+    ? sanitizeConfigObject(srcObj.userSettings as Record<string, unknown>)
+    : null;
 
-  if (realPlugins) {
-    const existingPlugins =
-      slotObj.plugins && typeof slotObj.plugins === 'object' && !Array.isArray(slotObj.plugins)
-        ? { ...(slotObj.plugins as Record<string, unknown>) }
-        : {};
-    for (const [pluginId, pluginVal] of Object.entries(realPlugins)) {
-      if (!(pluginId in existingPlugins) && pluginVal && typeof pluginVal === 'object') {
-        existingPlugins[pluginId] = pluginVal;
-        changed = true;
-      }
-    }
-    if (!slotObj.plugins) changed = true;
-    slotObj.plugins = existingPlugins;
+  if (!srcPlugins && !srcSidecars && !sanitizedSrcUserSettings) {
+    return;
   }
 
-  if (realSidecars) {
-    const existingSidecars =
-      slotObj.sidecars && typeof slotObj.sidecars === 'object' && !Array.isArray(slotObj.sidecars)
-        ? { ...(slotObj.sidecars as Record<string, unknown>) }
-        : {};
-    for (const [sidecarId, sidecarVal] of Object.entries(realSidecars)) {
-      if (!(sidecarId in existingSidecars) && sidecarVal && typeof sidecarVal === 'object') {
-        existingSidecars[sidecarId] = sidecarVal;
-        changed = true;
+  const nextDst: Record<string, unknown> = { ...dstObj };
+
+  if (srcPlugins) {
+    const dstPlugins = isPlainObject(dstObj.plugins)
+      ? { ...(dstObj.plugins as Record<string, unknown>) }
+      : {};
+    let mergedPlugins: Record<string, unknown>;
+
+    if (options.authoritative && options.replaceKeys) {
+      mergedPlugins = { ...srcPlugins };
+    } else if (shouldOverwriteValues) {
+      mergedPlugins = { ...dstPlugins, ...srcPlugins };
+      // Prune uninstalled marketplace plugins whose directory no longer exists in realConfigDir
+      for (const [pluginId, pluginVal] of Object.entries(dstPlugins)) {
+        if (pluginId in srcPlugins) continue;
+        if (isPlainObject(pluginVal) && 'installedFrom' in pluginVal) {
+          const pluginDir = path.join(options.realConfigDir, 'plugins', pluginId);
+          if (!fs.existsSync(pluginDir)) {
+            delete mergedPlugins[pluginId];
+          }
+        }
+      }
+    } else {
+      mergedPlugins = { ...dstPlugins };
+      for (const [pluginId, pluginVal] of Object.entries(srcPlugins)) {
+        if (!(pluginId in mergedPlugins)) {
+          mergedPlugins[pluginId] = pluginVal;
+        }
       }
     }
-    if (!slotObj.sidecars) changed = true;
-    slotObj.sidecars = existingSidecars;
+    nextDst.plugins = mergedPlugins;
   }
 
-  if (changed || !fs.existsSync(profileCfgPath)) {
-    writeRegularFileAtomic(profileCfgPath, JSON.stringify(slotObj, null, 2) + '\n', 0o600);
+  if (srcSidecars) {
+    const dstSidecars = isPlainObject(dstObj.sidecars)
+      ? { ...(dstObj.sidecars as Record<string, unknown>) }
+      : {};
+    let mergedSidecars: Record<string, unknown>;
+
+    if (options.authoritative && options.replaceKeys) {
+      mergedSidecars = { ...srcSidecars };
+    } else if (shouldOverwriteValues) {
+      mergedSidecars = { ...dstSidecars, ...srcSidecars };
+    } else {
+      mergedSidecars = { ...dstSidecars };
+      for (const [sidecarId, sidecarVal] of Object.entries(srcSidecars)) {
+        if (!(sidecarId in mergedSidecars)) {
+          mergedSidecars[sidecarId] = sidecarVal;
+        }
+      }
+    }
+    nextDst.sidecars = mergedSidecars;
+  }
+
+  if (sanitizedSrcUserSettings) {
+    const srcRawUserSettingsKeys = Object.keys(srcObj.userSettings as Record<string, unknown>);
+    const srcHadOnlySensitiveUserSettings =
+      srcRawUserSettingsKeys.length > 0 && Object.keys(sanitizedSrcUserSettings).length === 0;
+
+    if (!srcHadOnlySensitiveUserSettings) {
+      const dstRawUserSettings = isPlainObject(dstObj.userSettings)
+        ? (dstObj.userSettings as Record<string, unknown>)
+        : null;
+      const dstSensitive = extractSensitiveEntries(dstRawUserSettings);
+      const dstSanitized = dstRawUserSettings ? sanitizeConfigObject(dstRawUserSettings) : {};
+
+      let mergedUserSettings: Record<string, unknown>;
+      if (options.authoritative && options.replaceKeys) {
+        mergedUserSettings = { ...sanitizedSrcUserSettings, ...dstSensitive };
+      } else if (shouldOverwriteValues) {
+        mergedUserSettings = { ...dstSanitized, ...sanitizedSrcUserSettings, ...dstSensitive };
+      } else {
+        mergedUserSettings = { ...sanitizedSrcUserSettings, ...dstSanitized, ...dstSensitive };
+      }
+
+      if (Object.keys(mergedUserSettings).length > 0) {
+        nextDst.userSettings = mergedUserSettings;
+      } else if (dstRawUserSettings && options.authoritative && options.replaceKeys) {
+        delete nextDst.userSettings;
+      }
+    }
+  }
+
+  if (
+    !dstStat ||
+    JSON.stringify(nextDst) !== JSON.stringify(dstObj)
+  ) {
+    writeJsonIfChanged(dstCfgPath, nextDst, 0o600);
+  }
+}
+
+function isAppStorageKeyExcluded(key: string): boolean {
+  if (isSensitiveConfigKey(key)) return true;
+  if (key.startsWith('agy.onboarding.lastLogin')) return true;
+  if (key.startsWith('jetski.browser.history.persist:')) return true;
+  if (/(?:lastlogin|gcptos|authstate|accountid|userid)/i.test(key)) return true;
+  return false;
+}
+
+function isAppStorageLayoutKey(key: string): boolean {
+  return key.startsWith('antigravity-multi-conversation-layout-');
+}
+
+function isAppStorageConversationKey(key: string): boolean {
+  return (
+    key === 'projectsOrder' ||
+    key === 'new-convo-last-selected-project' ||
+    key === 'new-convo-magic-workspace-selected' ||
+    key === 'comments' ||
+    key === 'aux-pane-session' ||
+    key === 'aux-pane-v2-session' ||
+    isAppStorageLayoutKey(key)
+  );
+}
+
+/**
+ * Sync Antigravity Electron UI settings stored in `<AntigravityUserDataDir>/app_storage.json`
+ * (shortcuts, keepComputerAwake, screenReaderMode, sidebar/pane widths, link target, theme surface,
+ * onboarding dismissal, project order, etc.) while strictly isolating per-account login/ToS keys.
+ */
+function syncAppStorageJson(
+  srcUserDataDir: string,
+  dstUserDataDir: string,
+  options: {
+    authoritative: boolean;
+    replaceKeys: boolean;
+    syncUiPrefs: boolean;
+    syncConversationState: boolean;
+  },
+): void {
+  if (!options.syncUiPrefs && !options.syncConversationState) return;
+
+  const srcPath = path.join(srcUserDataDir, 'app_storage.json');
+  const dstPath = path.join(dstUserDataDir, 'app_storage.json');
+
+  const srcStat = statRegularFile(srcPath);
+  if (!srcStat) return;
+
+  unlinkIfSymlink(dstPath);
+
+  const srcObj = readJsonObjectRegular(srcPath);
+  if (!srcObj) return;
+
+  const isKeySyncable = (key: string): boolean => {
+    if (isAppStorageKeyExcluded(key)) return false;
+    if (isAppStorageConversationKey(key)) return options.syncConversationState;
+    return options.syncUiPrefs;
+  };
+
+  const syncableSrcEntries = Object.entries(srcObj).filter(([k]) => isKeySyncable(k));
+  if (syncableSrcEntries.length === 0) return;
+
+  const dstStat = statRegularFile(dstPath);
+  const dstObj = readJsonObjectRegular(dstPath) ?? {};
+  const srcIsNewer = !dstStat || srcStat.mtimeMs > dstStat.mtimeMs;
+  const shouldOverwriteValues = options.authoritative || srcIsNewer;
+
+  const nextDst: Record<string, unknown> = {};
+
+  // First keep all destination keys that are excluded (per-account/sensitive), belong to an unsynced
+  // category, are additive conversation layouts, or should be preserved in overlay/non-authoritative mode.
+  for (const [k, v] of Object.entries(dstObj)) {
+    if (
+      !isKeySyncable(k) ||
+      isAppStorageLayoutKey(k) ||
+      !(options.authoritative && options.replaceKeys)
+    ) {
+      nextDst[k] = v;
+    }
+  }
+
+  for (const [k, v] of syncableSrcEntries) {
+    if (shouldOverwriteValues || !(k in nextDst)) {
+      nextDst[k] = v;
+    }
+  }
+
+  if (!dstStat || JSON.stringify(nextDst) !== JSON.stringify(dstObj)) {
+    writeJsonIfChanged(dstPath, nextDst, 0o600);
+  }
+}
+
+function syncWindowStateJson(
+  srcUserDataDir: string,
+  dstUserDataDir: string,
+  options: { authoritative: boolean },
+): void {
+  const srcPath = path.join(srcUserDataDir, 'window_state.json');
+  const dstPath = path.join(dstUserDataDir, 'window_state.json');
+
+  const srcStat = statRegularFile(srcPath);
+  if (!srcStat || srcStat.size === 0) return;
+
+  unlinkIfSymlink(dstPath);
+
+  const srcObj = readJsonObjectRegular(srcPath);
+  if (!srcObj || Object.keys(srcObj).length === 0) return;
+
+  const dstStat = statRegularFile(dstPath);
+  if (!options.authoritative && dstStat && dstStat.mtimeMs >= srcStat.mtimeMs) {
+    return;
+  }
+
+  writeJsonIfChanged(dstPath, srcObj, 0o600);
+}
+
+function extractPbtxtBlockItems(raw: string, blockName: string, itemKey: string): string[] {
+  const blockRe = new RegExp(`\\b${blockName}\\s*:?\\s*\\{([\\s\\S]*?)\\}`, 'g');
+  const itemRe = new RegExp(`\\b${itemKey}\\s*:\\s*([^\\s}]+)`, 'g');
+  const seen = new Set<string>();
+  const items: string[] = [];
+  let blockMatch: RegExpExecArray | null;
+  while ((blockMatch = blockRe.exec(raw)) !== null) {
+    const body = blockMatch[1];
+    let itemMatch: RegExpExecArray | null;
+    while ((itemMatch = itemRe.exec(body)) !== null) {
+      const val = itemMatch[1].trim();
+      if (val && !seen.has(val)) {
+        seen.add(val);
+        items.push(val);
+      }
+    }
+  }
+  return items;
+}
+
+function replaceOrAppendPbtxtBlock(
+  raw: string,
+  blockName: string,
+  itemKey: string,
+  items: string[],
+): string {
+  if (items.length === 0) return raw;
+  const formatted = `${blockName}: {\n${items.map((v) => `  ${itemKey}: ${v}`).join('\n')}\n}`;
+  const blockRe = new RegExp(`^[ \\t]*${blockName}\\s*:?\\s*\\{[\\s\\S]*?\\}[ \\t]*$`, 'gm');
+  if (blockRe.test(raw)) {
+    let replacedFirst = false;
+    return raw.replace(blockRe, () => {
+      if (!replacedFirst) {
+        replacedFirst = true;
+        return formatted;
+      }
+      return '';
+    });
+  }
+  return `${raw.trimEnd()}\n${formatted}\n`;
+}
+
+/**
+ * Merge Antigravity's `antigravity_state.pbtxt` (onboarding completion, seen NUX tooltips,
+ * last selected agent model, product skin, migrations) from `srcRaw` onto `dstRaw`,
+ * strictly keeping destination's own `installation_uuid` and unioning NUX/onboarding sets.
+ */
+export function mergeAntigravityStatePbtxt(srcRaw: string, dstRaw: string | null): string {
+  const dstText = dstRaw ?? '';
+  let result = srcRaw
+    .replace(/\r\n/g, '\n')
+    .replace(
+      /^[ \t]*(?:auth|oauth|token|secret|credential|password|cookie|email|account)\w*\s*:.*$/gim,
+      '',
+    );
+
+  // Preserve destination's installation_uuid (or omit so a brand-new slot generates its own).
+  const dstUuidMatch = dstText.match(/^[ \t]*installation_uuid\s*:\s*"[^"]*"[ \t]*$/m);
+  const srcUuidRe = /^[ \t]*installation_uuid\s*:\s*"[^"]*"[ \t]*$/gm;
+  if (dstUuidMatch) {
+    if (srcUuidRe.test(result)) {
+      result = result.replace(srcUuidRe, dstUuidMatch[0]);
+    } else {
+      result = `${result.trimEnd()}\n${dstUuidMatch[0]}\n`;
+    }
+  } else {
+    result = result.replace(srcUuidRe, '');
+  }
+
+  // Union seen_nuxs uids across both files so dismissed tooltips never re-appear.
+  const mergedUids = Array.from(
+    new Set([
+      ...extractPbtxtBlockItems(result, 'seen_nuxs', 'uids'),
+      ...extractPbtxtBlockItems(dstText, 'seen_nuxs', 'uids'),
+    ]),
+  );
+  if (mergedUids.length > 0) {
+    result = replaceOrAppendPbtxtBlock(result, 'seen_nuxs', 'uids', mergedUids);
+  }
+
+  // Union post_onboarding completed_steps across both files.
+  const mergedSteps = Array.from(
+    new Set([
+      ...extractPbtxtBlockItems(result, 'post_onboarding', 'completed_steps'),
+      ...extractPbtxtBlockItems(dstText, 'post_onboarding', 'completed_steps'),
+    ]),
+  );
+  if (mergedSteps.length > 0) {
+    result = replaceOrAppendPbtxtBlock(result, 'post_onboarding', 'completed_steps', mergedSteps);
+  }
+
+  // Preserve destination's product_skin if source does not explicitly specify one.
+  if (!/^[ \t]*product_skin\s*:/m.test(result)) {
+    const dstSkinMatch = dstText.match(/^[ \t]*product_skin\s*:\s*\S+[ \t]*$/m);
+    if (dstSkinMatch) {
+      result = `${result.trimEnd()}\n${dstSkinMatch[0]}\n`;
+    }
+  }
+
+  return result.replace(/\n{3,}/g, '\n\n').trim() + '\n';
+}
+
+function syncAntigravityStatePbtxt(
+  srcAntigravityDir: string,
+  dstAntigravityDir: string,
+  options: { authoritative: boolean },
+): void {
+  const srcPath = path.join(srcAntigravityDir, 'antigravity_state.pbtxt');
+  const dstPath = path.join(dstAntigravityDir, 'antigravity_state.pbtxt');
+
+  const srcStat = statRegularFile(srcPath);
+  if (!srcStat || srcStat.size === 0) return;
+
+  unlinkIfSymlink(dstPath);
+
+  const dstStat = statRegularFile(dstPath);
+  if (!options.authoritative && dstStat && dstStat.mtimeMs >= srcStat.mtimeMs) {
+    return;
+  }
+
+  const srcRaw = fs.readFileSync(srcPath, 'utf8');
+  const dstRaw = dstStat ? fs.readFileSync(dstPath, 'utf8') : null;
+  const merged = mergeAntigravityStatePbtxt(srcRaw, dstRaw);
+  if (dstRaw !== merged) {
+    writeRegularFileAtomic(dstPath, merged, 0o600);
+  }
+}
+
+/**
+ * Sync non-sensitive keys (such as `mcpServers` and `hooks`) from `~/.gemini/settings.json`
+ * while strictly excluding `security` / auth keys and preserving destination's own local `security`.
+ */
+function syncGeminiCliSettingsJson(
+  srcGeminiDir: string,
+  dstGeminiDir: string,
+  options: { authoritative: boolean; replaceKeys: boolean },
+): void {
+  const srcPath = path.join(srcGeminiDir, 'settings.json');
+  const dstPath = path.join(dstGeminiDir, 'settings.json');
+
+  const srcStat = statRegularFile(srcPath);
+  if (!srcStat) return;
+
+  unlinkIfSymlink(dstPath);
+
+  const srcObj = readJsonObjectRegular(srcPath);
+  if (!srcObj) return;
+
+  const sanitizedSrc = sanitizeConfigObject(srcObj);
+  if (Object.keys(sanitizedSrc).length === 0) return;
+
+  const dstStat = statRegularFile(dstPath);
+  const dstObj = readJsonObjectRegular(dstPath) ?? {};
+  const dstSensitive = extractSensitiveEntries(dstObj);
+  const dstSanitized = sanitizeConfigObject(dstObj);
+  const srcIsNewer = !dstStat || srcStat.mtimeMs > dstStat.mtimeMs;
+  const shouldOverwrite = options.authoritative || srcIsNewer;
+
+  let nextDst: Record<string, unknown>;
+  if (options.authoritative && options.replaceKeys) {
+    nextDst = { ...sanitizedSrc, ...dstSensitive };
+  } else if (shouldOverwrite) {
+    nextDst = { ...dstSanitized, ...sanitizedSrc, ...dstSensitive };
+  } else {
+    nextDst = { ...sanitizedSrc, ...dstSanitized, ...dstSensitive };
+  }
+
+  if (!dstStat || JSON.stringify(nextDst) !== JSON.stringify(dstObj)) {
+    writeJsonIfChanged(dstPath, nextDst, 0o600);
+  }
+}
+
+function syncRegularTextFile(
+  srcPath: string,
+  dstPath: string,
+  options: { authoritative: boolean; mode?: number },
+): void {
+  const srcStat = statRegularFile(srcPath);
+  if (!srcStat || srcStat.size === 0) return;
+
+  unlinkIfSymlink(dstPath);
+
+  const dstStat = statRegularFile(dstPath);
+  if (!options.authoritative && dstStat && dstStat.mtimeMs >= srcStat.mtimeMs) {
+    return;
+  }
+
+  const content = fs.readFileSync(srcPath);
+  if (dstStat) {
+    try {
+      if (fs.readFileSync(dstPath).equals(content)) return;
+    } catch {
+      // proceed to write
+    }
+  }
+  writeRegularBufferAtomic(dstPath, content, options.mode ?? 0o600);
+}
+
+/**
+ * Sync VS Code / Antigravity IDE user settings (`User/settings.json`, `User/keybindings.json`,
+ * `User/snippets`, `~/.antigravity/argv.json`, `~/.antigravity/extensions`) only when present.
+ * Never touches `User/globalStorage` or `User/workspaceStorage`.
+ */
+function syncIdeUserSettings(
+  srcHome: string,
+  dstHome: string,
+  srcUserDataDir: string,
+  dstUserDataDir: string,
+  realHome: string,
+  profileHome: string,
+  options: { authoritative: boolean; platform: NodeJS.Platform },
+): void {
+  const srcUserDir = path.join(srcUserDataDir, 'User');
+  const dstUserDir = path.join(dstUserDataDir, 'User');
+
+  for (const filename of ['settings.json', 'keybindings.json']) {
+    syncRegularTextFile(path.join(srcUserDir, filename), path.join(dstUserDir, filename), {
+      authoritative: options.authoritative,
+      mode: 0o644,
+    });
+  }
+
+  const realUserDataDir = resolveAntigravityUserDataDir(realHome, options.platform);
+  const profileUserDataDir = resolveAntigravityUserDataDir(
+    profileHome,
+    options.platform,
+    path.basename(realUserDataDir),
+  );
+  const realSnippetsDir = path.join(realUserDataDir, 'User', 'snippets');
+  const profileSnippetsDir = path.join(profileUserDataDir, 'User', 'snippets');
+  if (fs.existsSync(realSnippetsDir) || fs.existsSync(profileSnippetsDir)) {
+    linkSharedDirWithMerge(realSnippetsDir, profileSnippetsDir);
+  }
+
+  syncRegularTextFile(
+    path.join(srcHome, '.antigravity', 'argv.json'),
+    path.join(dstHome, '.antigravity', 'argv.json'),
+    { authoritative: options.authoritative, mode: 0o644 },
+  );
+
+  const realExtensionsDir = path.join(realHome, '.antigravity', 'extensions');
+  const profileExtensionsDir = path.join(profileHome, '.antigravity', 'extensions');
+  if (fs.existsSync(realExtensionsDir) || fs.existsSync(profileExtensionsDir)) {
+    linkSharedDirWithMerge(realExtensionsDir, profileExtensionsDir);
   }
 }
 
@@ -773,41 +1356,288 @@ function unlinkSharedDirIfSymlink(profileLinkPath: string): void {
   }
 }
 
-function linkSharedFileIfDefault(realFilePath: string, profileFilePath: string): void {
+function isEffectivelyEmptySharedFile(filePath: string, size: number): boolean {
+  if (size === 0) return true;
+  if (size > 16) return false;
+  try {
+    const trimmed = fs.readFileSync(filePath, 'utf8').trim();
+    return trimmed === '' || trimmed === '{}' || trimmed === '[]';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Link a shared file from `realFilePath` into `profileFilePath`, recovering cleanly when
+ * Antigravity replaces a symlink with an atomic-written regular file in an isolated slot.
+ */
+function syncSharedFileWithAtomicRecovery(
+  realFilePath: string,
+  profileFilePath: string,
+  options?: {
+    direction?: 'to-host' | 'to-slot';
+    authoritative?: boolean;
+    isProfileInUse?: boolean;
+  },
+): void {
+  const direction = options?.direction ?? 'to-slot';
+  const authoritative = Boolean(options?.authoritative);
+  const isProfileInUse = Boolean(options?.isProfileInUse);
+
+  let profileLstat: fs.Stats | null = null;
+  try {
+    profileLstat = fs.lstatSync(profileFilePath);
+  } catch {
+    profileLstat = null;
+  }
+
+  const realStat = statRegularFile(realFilePath);
+
+  if (profileLstat && !profileLstat.isSymbolicLink() && profileLstat.isFile()) {
+    if (!isProfileInUse) {
+      const hasMeaningfulContent = !isEffectivelyEmptySharedFile(profileFilePath, profileLstat.size);
+      const shouldCopyBackToHost =
+        hasMeaningfulContent &&
+        (direction === 'to-host'
+          ? authoritative || !realStat || profileLstat.mtimeMs > realStat.mtimeMs
+          : !authoritative && (!realStat || profileLstat.mtimeMs > realStat.mtimeMs));
+
+      if (shouldCopyBackToHost) {
+        const content = fs.readFileSync(profileFilePath);
+        writeRegularBufferAtomic(realFilePath, content, 0o600);
+      }
+
+      if (fs.existsSync(realFilePath)) {
+        fs.unlinkSync(profileFilePath);
+        createCrossPlatformSymlink(realFilePath, profileFilePath, 'file');
+      }
+    }
+    return;
+  }
+
   if (!fs.existsSync(realFilePath)) {
     return;
   }
 
-  try {
-    const stat = fs.lstatSync(profileFilePath);
-    if (stat.isSymbolicLink()) {
-      if (fs.readlinkSync(profileFilePath) === realFilePath) {
-        return;
-      }
-      fs.unlinkSync(profileFilePath);
-      createCrossPlatformSymlink(realFilePath, profileFilePath, 'file');
+  if (profileLstat?.isSymbolicLink()) {
+    if (fs.readlinkSync(profileFilePath) === realFilePath) {
       return;
     }
-    if (stat.isFile() && stat.size <= 4) {
-      fs.unlinkSync(profileFilePath);
-      createCrossPlatformSymlink(realFilePath, profileFilePath, 'file');
-      return;
-    }
-    // Preserve custom non-empty file in the profile
-    return;
-  } catch {
-    // does not exist yet
+    fs.unlinkSync(profileFilePath);
   }
 
   fs.mkdirSync(path.dirname(profileFilePath), { recursive: true });
   createCrossPlatformSymlink(realFilePath, profileFilePath, 'file');
 }
 
+function hasConfigSyncMarker(profileHome: string): boolean {
+  return statRegularFile(path.join(profileHome, CONFIG_SYNC_MARKER_FILENAME)) !== null;
+}
+
+function markConfigSynced(profileHome: string): void {
+  const markerPath = path.join(profileHome, CONFIG_SYNC_MARKER_FILENAME);
+  if (!statRegularFile(markerPath)) {
+    writeRegularFileAtomic(markerPath, 'v1\n', 0o600);
+  }
+}
+
+/**
+ * Flush non-secret Antigravity software configuration from a previously active isolated slot
+ * back into the canonical host store (`realHome`) after Antigravity has exited.
+ * This ensures switching from Account A -> Account B (or System) preserves every setting,
+ * plugin toggle, UI preference, window layout, onboarding state, and rule edited in Account A.
+ */
+export async function syncProfileConfigToHost(
+  profileHomeInput: string,
+  options: {
+    realHome?: string;
+    shareConversationsAndProjects?: boolean;
+    shareGlobalCustomizations: boolean;
+    authoritative?: boolean;
+    platform?: NodeJS.Platform;
+    onAudit?: AuditSink;
+  },
+): Promise<void> {
+  const platform = options.platform ?? process.platform;
+  const realHome = canonicalizeDir(options.realHome ?? os.homedir());
+  const profileHome = canonicalizeDir(profileHomeInput);
+
+  if (!profileHome || profileHome === realHome || !fs.existsSync(profileHome)) {
+    return;
+  }
+
+  const shareGlobal = options.shareGlobalCustomizations;
+  const shareConvos = options.shareConversationsAndProjects !== false;
+  if (!shareGlobal && !shareConvos) {
+    return;
+  }
+
+  const authoritative = Boolean(options.authoritative);
+  const replaceKeys = authoritative && hasConfigSyncMarker(profileHome);
+
+  const auditId = crypto.randomUUID();
+  const startedAt = Date.now();
+  options.onAudit?.({
+    id: auditId,
+    timestamp: new Date().toISOString(),
+    source: 'ENV_ISOLATION',
+    operation: 'sync previous slot config -> host',
+    status: 'running',
+    detail: profileHome,
+  });
+
+  try {
+    const realGeminiDir = path.join(realHome, '.gemini');
+    const profileGeminiDir = path.join(profileHome, '.gemini');
+    const realConfigDir = path.join(realGeminiDir, 'config');
+    const profileConfigDir = path.join(profileGeminiDir, 'config');
+    const realAntigravityDir = path.join(realGeminiDir, 'antigravity');
+    const profileAntigravityDir = path.join(profileGeminiDir, 'antigravity');
+
+    const realUserDataDir = resolveAntigravityUserDataDir(realHome, platform);
+    const profileUserDataDir = resolveAntigravityUserDataDir(
+      profileHome,
+      platform,
+      path.basename(realUserDataDir),
+    );
+
+    if (shareGlobal) {
+      for (const item of GEMINI_CONFIG_ITEMS_TO_SHARE) {
+        const realItemDir = path.join(realConfigDir, item);
+        const profileItemDir = path.join(profileConfigDir, item);
+        if (fs.existsSync(realItemDir) || fs.existsSync(profileItemDir)) {
+          linkSharedDirWithMerge(realItemDir, profileItemDir);
+        }
+      }
+
+      syncGeminiConfigJson(profileConfigDir, realConfigDir, {
+        authoritative,
+        replaceKeys,
+        realConfigDir,
+      });
+
+      syncPrismRegularConfigFiles(realConfigDir, profileConfigDir, {
+        isProfileInUse: false,
+        direction: 'to-host',
+        authoritative,
+      });
+
+      syncSharedFileWithAtomicRecovery(
+        path.join(realGeminiDir, 'GEMINI.md'),
+        path.join(profileGeminiDir, 'GEMINI.md'),
+        { direction: 'to-host', authoritative },
+      );
+
+      syncGeminiCliSettingsJson(profileGeminiDir, realGeminiDir, {
+        authoritative,
+        replaceKeys,
+      });
+
+      syncWindowStateJson(profileUserDataDir, realUserDataDir, { authoritative });
+
+      syncAntigravityStatePbtxt(profileAntigravityDir, realAntigravityDir, { authoritative });
+
+      syncIdeUserSettings(
+        profileHome,
+        realHome,
+        profileUserDataDir,
+        realUserDataDir,
+        realHome,
+        profileHome,
+        { authoritative, platform },
+      );
+
+      markConfigSynced(profileHome);
+    }
+
+    syncAppStorageJson(profileUserDataDir, realUserDataDir, {
+      authoritative,
+      replaceKeys,
+      syncUiPrefs: shareGlobal,
+      syncConversationState: shareConvos,
+    });
+
+    if (shareConvos) {
+      if (fs.existsSync(path.join(profileConfigDir, 'projects'))) {
+        linkSharedDirWithMerge(
+          path.join(realConfigDir, 'projects'),
+          path.join(profileConfigDir, 'projects'),
+        );
+      }
+
+      syncSharedFileWithAtomicRecovery(
+        path.join(realConfigDir, 'mcp_config.json'),
+        path.join(profileConfigDir, 'mcp_config.json'),
+        { direction: 'to-host', authoritative },
+      );
+
+      for (const dirName of ANTIGRAVITY_SHARED_DATA_DIRS) {
+        const profileSubDir = path.join(profileAntigravityDir, dirName);
+        if (fs.existsSync(profileSubDir)) {
+          linkSharedDirWithMerge(path.join(realAntigravityDir, dirName), profileSubDir);
+        }
+      }
+
+      const profileTelemetryDir = path.join(
+        profileAntigravityDir,
+        'sidecar_data',
+        'obsidian-prism',
+        'telemetry',
+      );
+      if (fs.existsSync(profileTelemetryDir)) {
+        linkSharedDirWithMerge(
+          path.join(realAntigravityDir, 'sidecar_data', 'obsidian-prism', 'telemetry'),
+          profileTelemetryDir,
+        );
+      }
+
+      for (const fileName of ANTIGRAVITY_SHARED_LEDGER_FILES) {
+        syncSharedFileWithAtomicRecovery(
+          path.join(realAntigravityDir, fileName),
+          path.join(profileAntigravityDir, fileName),
+          { direction: 'to-host', authoritative },
+        );
+      }
+
+      mergeAndSyncPrismUsageRollupCache(realConfigDir, profileConfigDir, false);
+
+      await mergeAndLinkConversationSummaries(
+        realAntigravityDir,
+        profileAntigravityDir,
+        false,
+        authoritative,
+      );
+    }
+
+    options.onAudit?.({
+      id: auditId,
+      timestamp: new Date().toISOString(),
+      source: 'ENV_ISOLATION',
+      operation: 'sync previous slot config -> host',
+      status: 'ok',
+      durationMs: Date.now() - startedAt,
+      detail: `${profileHome} -> ${realHome}`,
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    options.onAudit?.({
+      id: auditId,
+      timestamp: new Date().toISOString(),
+      source: 'ENV_ISOLATION',
+      operation: 'sync previous slot config -> host',
+      status: 'error',
+      durationMs: Date.now() - startedAt,
+      detail: msg,
+    });
+    throw err;
+  }
+}
+
 /**
  * Prepare an isolated profile directory on disk:
  * - Creates `.config`, `.cache`, `Library/Keychains`, `Library/Preferences`, `Library/Application Support`
  * - Initializes an isolated `login.keychain-db` strictly under isolated `HOME` + `CFFIXED_USER_HOME`
- * - Optionally shares conversations/projects, global customizations, and developer dotfiles
+ * - Optionally shares conversations/projects, global customizations/software configs, and developer dotfiles
  * Never symlinks `.gemini`, `.gemini/antigravity`, or `Library` as a whole, and never reads credentials.
  */
 export async function ensureIsolatedProfileReady(
@@ -819,13 +1649,17 @@ export async function ensureIsolatedProfileReady(
     shareGlobalCustomizations: boolean;
     symlinkShellConfig: boolean;
     isProfileInUse?: boolean;
+    configSyncMode?: ProfileConfigSyncMode;
+    platform?: NodeJS.Platform;
     onAudit?: AuditSink;
   },
 ): Promise<BuiltProfileEnv> {
+  const platform = options.platform ?? process.platform;
   const realHome = canonicalizeDir(options.realHome ?? os.homedir());
   const built = buildProfileEnv(account, {
     profilesRootDir: options.profilesRootDir,
     realHome,
+    platform,
   });
 
   if (account.isolationMode === 'system') {
@@ -845,26 +1679,41 @@ export async function ensureIsolatedProfileReady(
 
   try {
     const { profileHome, env } = built;
-    const antigravityDataDir = path.join(profileHome, '.gemini', 'antigravity');
-    const geminiConfigDir = path.join(profileHome, '.gemini', 'config');
+    const realGeminiDir = path.join(realHome, '.gemini');
+    const profileGeminiDir = path.join(profileHome, '.gemini');
+    const realConfigDir = path.join(realGeminiDir, 'config');
+    const geminiConfigDir = path.join(profileGeminiDir, 'config');
+    const realAntigravityDir = path.join(realGeminiDir, 'antigravity');
+    const antigravityDataDir = path.join(profileGeminiDir, 'antigravity');
+
+    const isProfileInUse = Boolean(options.isProfileInUse);
+    const isPullFromHost = options.configSyncMode === 'pull-from-host';
+    const shareConvos = options.shareConversationsAndProjects !== false;
 
     fs.mkdirSync(profileHome, { recursive: true });
     fs.mkdirSync(path.join(profileHome, '.config'), { recursive: true });
     fs.mkdirSync(path.join(profileHome, '.cache'), { recursive: true });
-    if (process.platform === 'darwin') {
+    if (platform === 'darwin') {
       fs.mkdirSync(path.join(profileHome, 'Library', 'Keychains'), { recursive: true });
       fs.mkdirSync(path.join(profileHome, 'Library', 'Preferences'), { recursive: true });
       fs.mkdirSync(path.join(profileHome, 'Library', 'Application Support'), { recursive: true });
-    } else if (process.platform === 'win32') {
+    } else if (platform === 'win32') {
       fs.mkdirSync(path.join(profileHome, 'AppData', 'Roaming'), { recursive: true });
       fs.mkdirSync(path.join(profileHome, 'AppData', 'Local'), { recursive: true });
     }
     fs.mkdirSync(geminiConfigDir, { recursive: true });
     fs.mkdirSync(antigravityDataDir, { recursive: true });
 
+    const realUserDataDir = resolveAntigravityUserDataDir(realHome, platform);
+    const profileUserDataDir = resolveAntigravityUserDataDir(
+      profileHome,
+      platform,
+      path.basename(realUserDataDir),
+    );
+
     if (options.symlinkShellConfig) {
       const dotfiles =
-        process.platform === 'win32' ? WINDOWS_DOTFILES_TO_LINK : SHELL_DOTFILES_TO_LINK;
+        platform === 'win32' ? WINDOWS_DOTFILES_TO_LINK : SHELL_DOTFILES_TO_LINK;
       for (const item of dotfiles) {
         safeSymlink(path.join(realHome, item), path.join(profileHome, item));
       }
@@ -872,61 +1721,109 @@ export async function ensureIsolatedProfileReady(
 
     if (options.shareGlobalCustomizations) {
       for (const item of GEMINI_CONFIG_ITEMS_TO_SHARE) {
-        safeSymlink(
-          path.join(realHome, '.gemini', 'config', item),
-          path.join(geminiConfigDir, item),
+        linkSharedDirWithMerge(path.join(realConfigDir, item), path.join(geminiConfigDir, item));
+      }
+
+      syncPrismRegularConfigFiles(realConfigDir, geminiConfigDir, {
+        isProfileInUse,
+        direction: isPullFromHost ? 'to-slot' : 'bidirectional',
+        authoritative: isPullFromHost,
+      });
+
+      if (!isProfileInUse) {
+        syncGeminiConfigJson(realConfigDir, geminiConfigDir, {
+          authoritative: isPullFromHost,
+          replaceKeys: isPullFromHost,
+          realConfigDir,
+        });
+
+        syncSharedFileWithAtomicRecovery(
+          path.join(realGeminiDir, 'GEMINI.md'),
+          path.join(profileGeminiDir, 'GEMINI.md'),
+          { direction: 'to-slot', authoritative: isPullFromHost, isProfileInUse },
         );
+
+        syncGeminiCliSettingsJson(realGeminiDir, profileGeminiDir, {
+          authoritative: isPullFromHost,
+          replaceKeys: isPullFromHost,
+        });
+
+        syncWindowStateJson(realUserDataDir, profileUserDataDir, {
+          authoritative: isPullFromHost,
+        });
+
+        syncAntigravityStatePbtxt(realAntigravityDir, antigravityDataDir, {
+          authoritative: isPullFromHost,
+        });
+
+        syncIdeUserSettings(
+          realHome,
+          profileHome,
+          realUserDataDir,
+          profileUserDataDir,
+          realHome,
+          profileHome,
+          { authoritative: isPullFromHost, platform },
+        );
+
+        markConfigSynced(profileHome);
       }
-      syncPrismRegularConfigFiles(
-        path.join(realHome, '.gemini', 'config'),
-        geminiConfigDir,
-        Boolean(options.isProfileInUse),
-      );
-      if (!options.isProfileInUse) {
-        syncHostPluginEnablement(path.join(realHome, '.gemini', 'config'), geminiConfigDir);
+    } else if (!isProfileInUse) {
+      for (const item of GEMINI_CONFIG_ITEMS_TO_SHARE) {
+        unlinkSharedDirIfSymlink(path.join(geminiConfigDir, item));
       }
+      unlinkIfSymlink(path.join(profileGeminiDir, 'GEMINI.md'));
+      unlinkSharedDirIfSymlink(path.join(profileUserDataDir, 'User', 'snippets'));
+      unlinkSharedDirIfSymlink(path.join(profileHome, '.antigravity', 'extensions'));
     }
 
-    if (options.shareConversationsAndProjects !== false) {
+    if (!isProfileInUse && (options.shareGlobalCustomizations || shareConvos)) {
+      syncAppStorageJson(realUserDataDir, profileUserDataDir, {
+        authoritative: isPullFromHost,
+        replaceKeys: isPullFromHost,
+        syncUiPrefs: options.shareGlobalCustomizations,
+        syncConversationState: shareConvos,
+      });
+    }
+
+    if (shareConvos) {
       linkSharedDirWithMerge(
-        path.join(realHome, '.gemini', 'config', 'projects'),
+        path.join(realConfigDir, 'projects'),
         path.join(geminiConfigDir, 'projects'),
       );
-      linkSharedFileIfDefault(
-        path.join(realHome, '.gemini', 'config', 'mcp_config.json'),
+      syncSharedFileWithAtomicRecovery(
+        path.join(realConfigDir, 'mcp_config.json'),
         path.join(geminiConfigDir, 'mcp_config.json'),
+        { direction: 'to-slot', authoritative: isPullFromHost, isProfileInUse },
       );
 
       for (const dirName of ANTIGRAVITY_SHARED_DATA_DIRS) {
         linkSharedDirWithMerge(
-          path.join(realHome, '.gemini', 'antigravity', dirName),
+          path.join(realAntigravityDir, dirName),
           path.join(antigravityDataDir, dirName),
         );
       }
 
       // Share Obsidian Prism telemetry history/usage data while keeping per-slot daemon logs/locks separate.
       linkSharedDirWithMerge(
-        path.join(realHome, '.gemini', 'antigravity', 'sidecar_data', 'obsidian-prism', 'telemetry'),
+        path.join(realAntigravityDir, 'sidecar_data', 'obsidian-prism', 'telemetry'),
         path.join(antigravityDataDir, 'sidecar_data', 'obsidian-prism', 'telemetry'),
       );
 
       for (const fileName of ANTIGRAVITY_SHARED_LEDGER_FILES) {
-        linkSharedFileIfDefault(
-          path.join(realHome, '.gemini', 'antigravity', fileName),
+        syncSharedFileWithAtomicRecovery(
+          path.join(realAntigravityDir, fileName),
           path.join(antigravityDataDir, fileName),
+          { direction: 'to-slot', authoritative: isPullFromHost, isProfileInUse },
         );
       }
 
-      mergeAndSyncPrismUsageRollupCache(
-        path.join(realHome, '.gemini', 'config'),
-        geminiConfigDir,
-        Boolean(options.isProfileInUse),
-      );
+      mergeAndSyncPrismUsageRollupCache(realConfigDir, geminiConfigDir, isProfileInUse);
 
       await mergeAndLinkConversationSummaries(
-        path.join(realHome, '.gemini', 'antigravity'),
+        realAntigravityDir,
         antigravityDataDir,
-        Boolean(options.isProfileInUse),
+        isProfileInUse,
       );
     } else {
       unlinkSharedDirIfSymlink(path.join(geminiConfigDir, 'projects'));
@@ -944,7 +1841,7 @@ export async function ensureIsolatedProfileReady(
       unlinkIfSymlink(path.join(antigravityDataDir, 'agyhub_summaries_proto.pb'));
     }
 
-    if (process.platform === 'darwin') {
+    if (platform === 'darwin' && process.platform === 'darwin') {
       // Initialize an isolated macOS login.keychain-db strictly within this profile's HOME + CFFIXED_USER_HOME
       // so `cfprefsd` and the user's real `~/Library/Preferences/com.apple.security.plist` are never touched.
       const kcPath = path.join(profileHome, 'Library', 'Keychains', 'login.keychain-db');
@@ -1036,10 +1933,13 @@ export function removeIsolatedProfileDir(
     throw new Error(`Refusing to delete path outside profiles root: ${profileHome}`);
   }
   unlinkSymlinksInDir(profileHome);
+  unlinkSymlinksInDir(path.join(profileHome, '.gemini'));
   unlinkSymlinksInDir(path.join(profileHome, '.gemini', 'config'));
   unlinkSymlinksInDir(path.join(profileHome, '.gemini', 'antigravity'));
   unlinkSymlinksInDir(
     path.join(profileHome, '.gemini', 'antigravity', 'sidecar_data', 'obsidian-prism'),
   );
+  unlinkSymlinksInDir(path.join(profileHome, '.antigravity'));
+  unlinkSymlinksInDir(path.join(resolveAntigravityUserDataDir(profileHome), 'User'));
   fs.rmSync(profileHome, { recursive: true, force: true });
 }

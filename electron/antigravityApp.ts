@@ -59,6 +59,61 @@ export function getAntigravityUserDataDir(
   return path.join(baseHome, '.config', 'Antigravity');
 }
 
+/**
+ * Resolve the actual Antigravity Electron userData directory under `baseHome`,
+ * accounting for both `antigravity` (lowercase, Antigravity 2.x) and `Antigravity`
+ * (capitalized, legacy/VS Code builds) across case-sensitive and case-insensitive filesystems.
+ */
+export function resolveAntigravityUserDataDir(
+  baseHome: string,
+  platform: NodeJS.Platform = process.platform,
+  preferredDirName?: string,
+): string {
+  const defaultDir = getAntigravityUserDataDir(baseHome, platform);
+  const parentDir = path.dirname(defaultDir);
+  const candidates = ['antigravity', 'Antigravity'];
+
+  try {
+    if (fs.existsSync(parentDir)) {
+      const entries = fs.readdirSync(parentDir, { withFileTypes: true });
+      const matched = entries
+        .filter((ent) => ent.isDirectory() && candidates.includes(ent.name))
+        .map((ent) => path.join(parentDir, ent.name));
+
+      if (matched.length === 1) {
+        return matched[0];
+      }
+      if (matched.length > 1) {
+        let bestPath = matched[0];
+        let bestScore = -1;
+        for (const dir of matched) {
+          let score = 0;
+          for (const probe of ['app_storage.json', 'window_state.json', 'DevToolsActivePort']) {
+            try {
+              const st = fs.statSync(path.join(dir, probe));
+              if (st.mtimeMs > score) score = st.mtimeMs;
+            } catch {
+              // ignore missing probe
+            }
+          }
+          if (score > bestScore) {
+            bestScore = score;
+            bestPath = dir;
+          }
+        }
+        return bestPath;
+      }
+    }
+  } catch {
+    // fall back to default below
+  }
+
+  if (preferredDirName && candidates.includes(preferredDirName)) {
+    return path.join(parentDir, preferredDirName);
+  }
+  return defaultDir;
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -749,14 +804,16 @@ export async function syncDevToolsActivePort(options: {
   onAudit?: AuditSink;
 }): Promise<number | null> {
   const realHome = options.realHome ?? os.homedir();
-  const srcPath = path.join(getAntigravityUserDataDir(options.profileHome), 'DevToolsActivePort');
-  const dstPath = path.join(getAntigravityUserDataDir(realHome), 'DevToolsActivePort');
+  const dstDir = resolveAntigravityUserDataDir(realHome);
+  const dstPath = path.join(dstDir, 'DevToolsActivePort');
 
   const timeoutMs = options.timeoutMs ?? 12000;
   const deadline = Date.now() + timeoutMs;
 
   while (Date.now() < deadline) {
     try {
+      const srcDir = resolveAntigravityUserDataDir(options.profileHome);
+      const srcPath = path.join(srcDir, 'DevToolsActivePort');
       if (fs.existsSync(srcPath)) {
         const stat = fs.statSync(srcPath);
         if (!options.minMtimeMs || stat.mtimeMs >= options.minMtimeMs) {
