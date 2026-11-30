@@ -89,17 +89,37 @@ export function compareSemver(a: string, b: string): number {
 export function selectReleaseAssets(
   assets: GitHubReleaseAsset[],
   arch: string = process.arch,
+  platform: NodeJS.Platform = process.platform,
 ): { zipAsset: GitHubReleaseAsset | null; sha256Asset: GitHubReleaseAsset | null } {
-  const zipAssets = assets.filter((a) => a.name.endsWith('.zip') && a.browser_download_url);
-  const archToken = `-macOS-${arch}.zip`;
-  const zipAsset =
-    zipAssets.find((a) => a.name.includes(archToken)) ??
-    zipAssets.find((a) => /-macOS-[^/]+\.zip$/i.test(a.name)) ??
-    zipAssets[0] ??
-    null;
+  const downloadable = assets.filter((a) => Boolean(a.browser_download_url));
+  let zipAsset: GitHubReleaseAsset | null = null;
+
+  if (platform === 'win32') {
+    const winZips = downloadable.filter((a) => a.name.toLowerCase().endsWith('.zip'));
+    const archToken = `-windows-${arch.toLowerCase()}.zip`;
+    zipAsset =
+      winZips.find((a) => a.name.toLowerCase().includes(archToken)) ??
+      winZips.find((a) => /-windows-[^/]+\.zip$/i.test(a.name)) ??
+      null;
+  } else if (platform === 'linux') {
+    const tarBalls = downloadable.filter((a) => a.name.toLowerCase().endsWith('.tar.gz'));
+    const archToken = `-linux-${arch.toLowerCase()}.tar.gz`;
+    zipAsset =
+      tarBalls.find((a) => a.name.toLowerCase().includes(archToken)) ??
+      tarBalls.find((a) => /-linux-[^/]+\.tar\.gz$/i.test(a.name)) ??
+      null;
+  } else {
+    const macZips = downloadable.filter((a) => a.name.toLowerCase().endsWith('.zip'));
+    const archToken = `-macos-${arch.toLowerCase()}.zip`;
+    zipAsset =
+      macZips.find((a) => a.name.toLowerCase().includes(archToken)) ??
+      macZips.find((a) => /-macos-[^/]+\.zip$/i.test(a.name)) ??
+      macZips[0] ??
+      null;
+  }
 
   const sha256Asset =
-    assets.find((a) => a.name === 'SHA256SUMS.txt' && Boolean(a.browser_download_url)) ?? null;
+    downloadable.find((a) => a.name === 'SHA256SUMS.txt') ?? null;
 
   return { zipAsset, sha256Asset };
 }
@@ -309,6 +329,7 @@ export async function checkGitHubLatestRelease(options: {
   currentVersion: string;
   apiUrl?: string;
   arch?: string;
+  platform?: NodeJS.Platform;
   allowLoopbackHttp?: boolean;
   timeoutMs?: number;
 }): Promise<ReleaseCheckResult> {
@@ -328,7 +349,11 @@ export async function checkGitHubLatestRelease(options: {
   const currentVersion = normalizeVersion(options.currentVersion);
   const latestVersion = normalizeVersion(tag);
   const assets = Array.isArray(payload.assets) ? payload.assets : [];
-  const { zipAsset, sha256Asset } = selectReleaseAssets(assets, options.arch);
+  const { zipAsset, sha256Asset } = selectReleaseAssets(
+    assets,
+    options.arch,
+    options.platform ?? process.platform,
+  );
 
   return {
     hasUpdate: compareSemver(latestVersion, currentVersion) > 0,

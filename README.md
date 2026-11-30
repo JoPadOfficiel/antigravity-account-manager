@@ -2,16 +2,16 @@
 
 <p align="left">
   <a href="https://github.com/feiyuggg/antigravity-account-manager/releases/latest">
-    <img src="https://img.shields.io/badge/release-v1.0.5-blue" alt="Latest Release v1.0.5" />
+    <img src="https://img.shields.io/badge/release-v1.1.0-blue" alt="Latest Release v1.1.0" />
   </a>
-  <img src="https://img.shields.io/badge/platform-macOS%20arm64-0f172a" alt="macOS arm64" />
+  <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-0f172a" alt="macOS | Linux | Windows" />
   <img src="https://img.shields.io/badge/auth-official%20agy%20acp-10b981" alt="Official agy acp" />
   <a href="./LICENSE">
     <img src="https://img.shields.io/badge/license-MIT-8b5cf6" alt="MIT License" />
   </a>
 </p>
 
-专为 macOS Google Antigravity 打造的**多账号免重登切换工具**。通过隔离每个账号的 `HOME`、`CFFIXED_USER_HOME` 与独立 macOS Keychain 环境，配合官方 `agy acp` 认证流程，让你随时一键切换账号并重启 Antigravity，**无需反复登录**，同时无缝保留历史对话、项目与扩展插件。
+专为 Google Antigravity 打造的**跨平台多账号免重登切换工具**（支持 **macOS Apple Silicon**、**Windows x64**、**Linux x64 / arm64**）。通过隔离每个账号的运行环境目录（macOS 含 `HOME` / `CFFIXED_USER_HOME` 与独立 Keychain，Windows 含独立 `USERPROFILE` / `APPDATA` / `LOCALAPPDATA`，Linux 含独立 `HOME` / `XDG_*`），配合官方 `agy acp` 认证流程，让你随时一键切换账号并重启 Antigravity，**无需反复登录**，同时无缝保留历史对话、项目与扩展插件。
 
 ---
 
@@ -74,17 +74,27 @@ flowchart LR
 
 ## 安装与快速上手
 
-### 1. 下载安装（macOS Apple Silicon `arm64`）
+### 1. 下载安装（macOS / Windows / Linux）
 
-前往 [Releases 页面](https://github.com/feiyuggg/antigravity-account-manager/releases) 下载最新安装包：
+前往 [Releases 页面](https://github.com/feiyuggg/antigravity-account-manager/releases) 下载对应平台安装包：
 
-- `Antigravity-Account-Manager-1.0.5-macOS-arm64.dmg`（推荐，打开后拖入 `Applications`）
-- 或 `Antigravity-Account-Manager-1.0.5-macOS-arm64.zip`
+- **macOS (Apple Silicon `arm64`)**：
+  - `Antigravity-Account-Manager-1.1.0-macOS-arm64.dmg`（推荐，打开后拖入 `Applications`）
+  - 或 `Antigravity-Account-Manager-1.1.0-macOS-arm64.zip`
+- **Windows (`x64` 绿色便携包)**：
+  - `Antigravity-Account-Manager-1.1.0-Windows-x64.zip`（解压后双击 `Antigravity Account Manager.exe` 运行）
+- **Linux (`x64` / `arm64`)**：
+  - `Antigravity-Account-Manager-1.1.0-Linux-x64.tar.gz`（x86_64 桌面环境）
+  - `Antigravity-Account-Manager-1.1.0-Linux-arm64.tar.gz`（ARM64 桌面环境）
+  - 解压后直接运行 `./antigravity-account-manager`，可选运行 `./install-desktop.sh` 注册桌面菜单图标。
 
-> **首次打开提示处理**：当前 Release 使用本地 ad-hoc 签名（未经 Apple 公证）。若拖入 `/Applications` 后首次打开提示「无法验证开发者」或「已损坏」，请在终端执行一次：
+> **首次打开提示处理**：
+> - **macOS**：当前 Release 使用本地 ad-hoc 签名（未经 Apple 公证）。若拖入 `/Applications` 后首次打开提示「无法验证开发者」或「已损坏」，请在终端执行一次：
 > ```bash
 > xattr -cr "/Applications/Antigravity Account Manager.app"
 > ```
+> - **Windows**：若 SmartScreen 提示未知发布者，点击「更多信息」->「仍要运行」。
+> - **Linux**：若系统限制非特权 User Namespaces 导致沙盒报错，可执行 `sudo chown root:root chrome-sandbox && sudo chmod 4755 chrome-sandbox` 或附加 `--no-sandbox` 启动。
 
 ### 2. 日常使用
 

@@ -20,9 +20,12 @@ interface ActiveBannerProps {
 }
 
 function formatCompactHomePath(profileHome: string): string {
-  const compactHome = profileHome.replace(/^\/Users\/[^/]+/, '~');
+  const compactHome = profileHome
+    .replace(/^\/Users\/[^/]+/, '~')
+    .replace(/^\/home\/[^/]+/, '~')
+    .replace(/^[A-Za-z]:\\Users\\[^\\]+/, '~');
   return compactHome.replace(
-    /\/([0-9a-f]{8})-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+    /[\\/]([0-9a-f]{8})-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
     '/$1…',
   );
 }
@@ -76,7 +79,7 @@ export function ActiveBanner({
                     ? `Antigravity 运行中 (${appStatus.pids.length} 进程)`
                     : appStatus.exists
                       ? 'Antigravity 未运行'
-                      : '未找到 Antigravity.app'}
+                      : '未找到 Antigravity 客户端'}
                 </span>
               )}
             </h2>
@@ -87,7 +90,7 @@ export function ActiveBanner({
               {activeSession?.profileHome && (
                 <span
                   className="mono"
-                  title={`当前槽位注入给 Antigravity 的 HOME 与 CFFIXED_USER_HOME：${activeSession.profileHome}`}
+                  title={`当前槽位注入给 Antigravity 的隔离主目录：${activeSession.profileHome}`}
                 >
                   <FolderCog size={11} style={{ verticalAlign: '-1px', marginRight: 4 }} />
                   HOME={formatCompactHomePath(activeSession.profileHome)}
@@ -95,7 +98,7 @@ export function ActiveBanner({
               )}
               {!activeAccount && (
                 <span>
-                  每个槽位拥有独立隔离的 HOME、CFFIXED_USER_HOME 与 Keychain。首次通过 `agy acp`
+                  每个槽位拥有独立隔离的运行环境目录（macOS 含独立 Keychain）。首次通过 `agy acp`
                   登录后，后续点击切换即可直接退出并重启 Antigravity，无需重新登录。
                 </span>
               )}

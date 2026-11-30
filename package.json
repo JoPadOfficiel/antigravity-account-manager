@@ -1,8 +1,8 @@
 {
   "name": "antigravity-account-manager",
-  "version": "1.0.5",
+  "version": "1.1.0",
   "private": true,
-  "description": "macOS Electron account manager for Google Antigravity using environment isolation and exclusive agy acp authentication",
+  "description": "Cross-platform Electron account manager for Google Antigravity using environment isolation and exclusive agy acp authentication",
   "author": "feiyuggg",
   "license": "MIT",
   "repository": {
@@ -24,7 +24,9 @@
     "start": "npm run build && env -u ELECTRON_RUN_AS_NODE electron .",
     "test": "vitest run",
     "test:electron": "npm run build && env -u ELECTRON_RUN_AS_NODE ACP_MANAGER_SMOKE_TEST=1 electron .",
-    "release:macos": "npm run build && node scripts/package-macos.mjs"
+    "release:macos": "npm run build && node scripts/package-macos.mjs",
+    "release:cross": "npm run build && node scripts/package-cross.mjs",
+    "release:all": "npm run release:macos && node scripts/package-cross.mjs"
   },
   "dependencies": {
     "lucide-react": "^0.460.0",

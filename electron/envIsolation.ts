@@ -24,6 +24,65 @@ const SHELL_DOTFILES_TO_LINK = [
   '.npmrc',
 ];
 
+const WINDOWS_DOTFILES_TO_LINK = ['.gitconfig', '.gitignore_global', '.ssh', '.npmrc'];
+
+function createCrossPlatformSymlink(
+  targetPath: string,
+  linkPath: string,
+  kind: 'dir' | 'file',
+): void {
+  if (kind === 'dir') {
+    fs.symlinkSync(targetPath, linkPath, process.platform === 'win32' ? 'junction' : undefined);
+    return;
+  }
+
+  try {
+    fs.symlinkSync(targetPath, linkPath, process.platform === 'win32' ? 'file' : undefined);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES')) {
+      fs.copyFileSync(targetPath, linkPath);
+      return;
+    }
+    throw err;
+  }
+}
+
+function resolveSqlite3Binary(): string | null {
+  const candidates =
+    process.platform === 'win32'
+      ? ['sqlite3.exe', 'sqlite3']
+      : ['/usr/bin/sqlite3', '/usr/local/bin/sqlite3', '/opt/homebrew/bin/sqlite3', 'sqlite3'];
+
+  const envPaths = (process.env.PATH ?? '').split(path.delimiter).filter(Boolean);
+  const toCheck: string[] = [];
+
+  for (const cand of candidates) {
+    if (path.isAbsolute(cand)) {
+      toCheck.push(cand);
+    } else {
+      for (const dir of envPaths) {
+        toCheck.push(path.join(dir, cand));
+      }
+    }
+  }
+
+  for (const candidate of toCheck) {
+    try {
+      const st = fs.statSync(candidate);
+      if (!st.isFile()) continue;
+      if (process.platform !== 'win32') {
+        fs.accessSync(candidate, fs.constants.X_OK);
+      }
+      return candidate;
+    } catch {
+      // continue searching
+    }
+  }
+
+  return null;
+}
+
 const GEMINI_CONFIG_ITEMS_TO_SHARE = [
   'skills',
   'plugins',
@@ -176,24 +235,33 @@ async function mergeAndLinkConversationSummaries(
           'PRAGMA wal_checkpoint(TRUNCATE);',
         ].join('\n');
 
-        try {
-          await execFileAsync('/usr/bin/sqlite3', [realDb, sql], {
-            env: buildBaseEnv(),
-            timeout: 10000,
-          });
-        } catch {
+        const sqliteBin = resolveSqlite3Binary();
+        if (sqliteBin) {
+          try {
+            await execFileAsync(sqliteBin, [realDb, sql], {
+              env: buildBaseEnv(),
+              timeout: 10000,
+              windowsHide: true,
+            });
+          } catch {
+            mergedOrReadyToLink = false;
+          }
+        } else {
           mergedOrReadyToLink = false;
         }
       } else if (profileDbStat && isSymlinkToTarget(profileDb, realDb)) {
         if (fs.existsSync(`${profileDb}-wal`)) {
-          try {
-            await execFileAsync(
-              '/usr/bin/sqlite3',
-              [realDb, 'PRAGMA busy_timeout=1500; PRAGMA wal_checkpoint(TRUNCATE);'],
-              { env: buildBaseEnv(), timeout: 5000 },
-            );
-          } catch {
-            // ignore busy checkpoint
+          const sqliteBin = resolveSqlite3Binary();
+          if (sqliteBin) {
+            try {
+              await execFileAsync(
+                sqliteBin,
+                [realDb, 'PRAGMA busy_timeout=1500; PRAGMA wal_checkpoint(TRUNCATE);'],
+                { env: buildBaseEnv(), timeout: 5000, windowsHide: true },
+              );
+            } catch {
+              // ignore busy checkpoint
+            }
           }
         }
       }
@@ -202,13 +270,13 @@ async function mergeAndLinkConversationSummaries(
         for (const f of ['conversation_summaries.db', 'conversation_summaries.db-wal', 'conversation_summaries.db-shm']) {
           fs.rmSync(path.join(profileAntigravityDir, f), { force: true });
         }
-        fs.symlinkSync(realDb, profileDb);
+        createCrossPlatformSymlink(realDb, profileDb, 'file');
       }
     }
 
     if (fs.existsSync(realProto) && !isSymlinkToTarget(profileProto, realProto)) {
       fs.rmSync(profileProto, { force: true });
-      fs.symlinkSync(realProto, profileProto);
+      createCrossPlatformSymlink(realProto, profileProto, 'file');
     }
   }
 }
@@ -257,10 +325,7 @@ export interface BuiltProfileEnv {
 }
 
 /**
- * Construct isolated environment variables for an account slot.
- * Setting BOTH `HOME` and `CFFIXED_USER_HOME` guarantees Electron (`userData`),
- * macOS `Security.framework` (Keychain), `cfprefsd`, and Go (`agy`) all resolve
- * inside `profileHome` without touching the user's real `$HOME` or Keychain.
+ * Construct isolated environment variables for an account slot across macOS, Linux, and Windows.
  */
 export function buildProfileEnv(
   account: Pick<AccountProfile, 'id' | 'isolationMode'>,
@@ -268,8 +333,10 @@ export function buildProfileEnv(
     profilesRootDir: string;
     realHome?: string;
     baseEnv?: NodeJS.ProcessEnv;
+    platform?: NodeJS.Platform;
   },
 ): BuiltProfileEnv {
+  const platform = options.platform ?? process.platform;
   const realHome = canonicalizeDir(options.realHome ?? os.homedir());
   const baseEnv = options.baseEnv ?? buildBaseEnv();
   const profileHome = getProfileHomeDir(account, options.profilesRootDir, realHome);
@@ -277,7 +344,14 @@ export function buildProfileEnv(
   if (account.isolationMode === 'system') {
     const envPreview: Record<string, string> = {
       HOME: realHome,
-      CFFIXED_USER_HOME: realHome,
+      ...(platform === 'win32'
+        ? {
+            USERPROFILE: realHome,
+            APPDATA: path.join(realHome, 'AppData', 'Roaming'),
+            LOCALAPPDATA: path.join(realHome, 'AppData', 'Local'),
+          }
+        : {}),
+      ...(platform === 'darwin' ? { CFFIXED_USER_HOME: realHome } : {}),
       AGY_PROFILE_ID: account.id,
       AGY_PROFILE_MODE: 'system',
     };
@@ -293,7 +367,14 @@ export function buildProfileEnv(
 
   const envPreview: Record<string, string> = {
     HOME: profileHome,
-    CFFIXED_USER_HOME: profileHome,
+    ...(platform === 'win32'
+      ? {
+          USERPROFILE: profileHome,
+          APPDATA: path.join(profileHome, 'AppData', 'Roaming'),
+          LOCALAPPDATA: path.join(profileHome, 'AppData', 'Local'),
+        }
+      : {}),
+    ...(platform === 'darwin' ? { CFFIXED_USER_HOME: profileHome } : {}),
     XDG_CONFIG_HOME: path.join(profileHome, '.config'),
     XDG_DATA_HOME: path.join(profileHome, '.local', 'share'),
     XDG_CACHE_HOME: path.join(profileHome, '.cache'),
@@ -333,7 +414,8 @@ function safeSymlink(targetPath: string, linkPath: string): void {
   }
 
   fs.mkdirSync(path.dirname(linkPath), { recursive: true });
-  fs.symlinkSync(targetPath, linkPath);
+  const kind = fs.statSync(targetPath).isDirectory() ? 'dir' : 'file';
+  createCrossPlatformSymlink(targetPath, linkPath, kind);
 }
 
 function statRegularFile(filePath: string): fs.Stats | null {
@@ -433,14 +515,14 @@ function linkSharedDirWithMerge(realTargetDir: string, profileLinkPath: string):
         return false;
       }
       fs.unlinkSync(profileLinkPath);
-      fs.symlinkSync(realTargetDir, profileLinkPath);
+      createCrossPlatformSymlink(realTargetDir, profileLinkPath, 'dir');
       return true;
     }
 
     if (stat.isDirectory()) {
       mergeDirectoryContentsRecursive(profileLinkPath, realTargetDir);
       fs.rmSync(profileLinkPath, { recursive: true, force: true });
-      fs.symlinkSync(realTargetDir, profileLinkPath);
+      createCrossPlatformSymlink(realTargetDir, profileLinkPath, 'dir');
       return true;
     }
 
@@ -448,7 +530,7 @@ function linkSharedDirWithMerge(realTargetDir: string, profileLinkPath: string):
   }
 
   fs.mkdirSync(path.dirname(profileLinkPath), { recursive: true });
-  fs.symlinkSync(realTargetDir, profileLinkPath);
+  createCrossPlatformSymlink(realTargetDir, profileLinkPath, 'dir');
   return true;
 }
 
@@ -703,12 +785,12 @@ function linkSharedFileIfDefault(realFilePath: string, profileFilePath: string):
         return;
       }
       fs.unlinkSync(profileFilePath);
-      fs.symlinkSync(realFilePath, profileFilePath);
+      createCrossPlatformSymlink(realFilePath, profileFilePath, 'file');
       return;
     }
     if (stat.isFile() && stat.size <= 4) {
       fs.unlinkSync(profileFilePath);
-      fs.symlinkSync(realFilePath, profileFilePath);
+      createCrossPlatformSymlink(realFilePath, profileFilePath, 'file');
       return;
     }
     // Preserve custom non-empty file in the profile
@@ -718,7 +800,7 @@ function linkSharedFileIfDefault(realFilePath: string, profileFilePath: string):
   }
 
   fs.mkdirSync(path.dirname(profileFilePath), { recursive: true });
-  fs.symlinkSync(realFilePath, profileFilePath);
+  createCrossPlatformSymlink(realFilePath, profileFilePath, 'file');
 }
 
 /**
@@ -769,14 +851,21 @@ export async function ensureIsolatedProfileReady(
     fs.mkdirSync(profileHome, { recursive: true });
     fs.mkdirSync(path.join(profileHome, '.config'), { recursive: true });
     fs.mkdirSync(path.join(profileHome, '.cache'), { recursive: true });
-    fs.mkdirSync(path.join(profileHome, 'Library', 'Keychains'), { recursive: true });
-    fs.mkdirSync(path.join(profileHome, 'Library', 'Preferences'), { recursive: true });
-    fs.mkdirSync(path.join(profileHome, 'Library', 'Application Support'), { recursive: true });
+    if (process.platform === 'darwin') {
+      fs.mkdirSync(path.join(profileHome, 'Library', 'Keychains'), { recursive: true });
+      fs.mkdirSync(path.join(profileHome, 'Library', 'Preferences'), { recursive: true });
+      fs.mkdirSync(path.join(profileHome, 'Library', 'Application Support'), { recursive: true });
+    } else if (process.platform === 'win32') {
+      fs.mkdirSync(path.join(profileHome, 'AppData', 'Roaming'), { recursive: true });
+      fs.mkdirSync(path.join(profileHome, 'AppData', 'Local'), { recursive: true });
+    }
     fs.mkdirSync(geminiConfigDir, { recursive: true });
     fs.mkdirSync(antigravityDataDir, { recursive: true });
 
     if (options.symlinkShellConfig) {
-      for (const item of SHELL_DOTFILES_TO_LINK) {
+      const dotfiles =
+        process.platform === 'win32' ? WINDOWS_DOTFILES_TO_LINK : SHELL_DOTFILES_TO_LINK;
+      for (const item of dotfiles) {
         safeSymlink(path.join(realHome, item), path.join(profileHome, item));
       }
     }
@@ -855,37 +944,39 @@ export async function ensureIsolatedProfileReady(
       unlinkIfSymlink(path.join(antigravityDataDir, 'agyhub_summaries_proto.pb'));
     }
 
-    // Initialize an isolated macOS login.keychain-db strictly within this profile's HOME + CFFIXED_USER_HOME
-    // so `cfprefsd` and the user's real `~/Library/Preferences/com.apple.security.plist` are never touched.
-    const kcPath = path.join(profileHome, 'Library', 'Keychains', 'login.keychain-db');
-    if (!fs.existsSync(kcPath)) {
-      await execFileAsync('/usr/bin/security', ['create-keychain', '-p', '', kcPath], {
+    if (process.platform === 'darwin') {
+      // Initialize an isolated macOS login.keychain-db strictly within this profile's HOME + CFFIXED_USER_HOME
+      // so `cfprefsd` and the user's real `~/Library/Preferences/com.apple.security.plist` are never touched.
+      const kcPath = path.join(profileHome, 'Library', 'Keychains', 'login.keychain-db');
+      if (!fs.existsSync(kcPath)) {
+        await execFileAsync('/usr/bin/security', ['create-keychain', '-p', '', kcPath], {
+          env,
+          timeout: 10000,
+        });
+        await execFileAsync('/usr/bin/security', ['set-keychain-settings', kcPath], {
+          env,
+          timeout: 10000,
+        });
+      }
+
+      try {
+        await execFileAsync('/usr/bin/security', ['unlock-keychain', '-p', '', kcPath], {
+          env,
+          timeout: 10000,
+        });
+      } catch {
+        // Already unlocked or empty-passphrase unlock not required
+      }
+
+      await execFileAsync('/usr/bin/security', ['list-keychains', '-d', 'user', '-s', kcPath], {
         env,
         timeout: 10000,
       });
-      await execFileAsync('/usr/bin/security', ['set-keychain-settings', kcPath], {
+      await execFileAsync('/usr/bin/security', ['default-keychain', '-d', 'user', '-s', kcPath], {
         env,
         timeout: 10000,
       });
     }
-
-    try {
-      await execFileAsync('/usr/bin/security', ['unlock-keychain', '-p', '', kcPath], {
-        env,
-        timeout: 10000,
-      });
-    } catch {
-      // Already unlocked or empty-passphrase unlock not required
-    }
-
-    await execFileAsync('/usr/bin/security', ['list-keychains', '-d', 'user', '-s', kcPath], {
-      env,
-      timeout: 10000,
-    });
-    await execFileAsync('/usr/bin/security', ['default-keychain', '-d', 'user', '-s', kcPath], {
-      env,
-      timeout: 10000,
-    });
 
     options.onAudit?.({
       id: auditId,

@@ -38,6 +38,7 @@ export interface AntigravityAppStatus {
 }
 
 export interface RuntimeInfo {
+  platform?: NodeJS.Platform;
   agyPath: string | null;
   agyVersion: string | null;
   acpServerVersion: string | null;

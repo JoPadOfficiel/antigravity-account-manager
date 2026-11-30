@@ -10,6 +10,8 @@ import {
   extractProfileHomeFromUserDataDir,
   extractRemoteDebuggingPort,
   getAntigravityAppStatus,
+  getAntigravityUserDataDir,
+  getDefaultAntigravityAppPath,
   hasRemoteDebuggingPortFlag,
   isAntigravityCdpPageTarget,
   launchAppWithEnv,
@@ -116,7 +118,44 @@ describe('App lifecycle: launch-arg preservation, --env + --args relaunch, and p
         '/Users/developer/.antigravity-accounts/profiles/slot-2/Library/Application Support/Antigravity',
       ),
     ).toBe('/Users/developer/.antigravity-accounts/profiles/slot-2');
+    expect(
+      extractProfileHomeFromUserDataDir('/home/developer/.config/Antigravity'),
+    ).toBe('/home/developer');
+    expect(
+      extractProfileHomeFromUserDataDir(
+        '/home/developer/.antigravity-accounts/profiles/slot-3/.config/Antigravity',
+      ),
+    ).toBe('/home/developer/.antigravity-accounts/profiles/slot-3');
+    expect(
+      extractProfileHomeFromUserDataDir('C:\\Users\\developer\\AppData\\Roaming\\Antigravity'),
+    ).toBe('C:\\Users\\developer');
+    expect(
+      extractProfileHomeFromUserDataDir(
+        '"C:\\Users\\developer\\.antigravity-accounts\\profiles\\slot-4\\AppData\\Roaming\\Antigravity"',
+      ),
+    ).toBe('C:\\Users\\developer\\.antigravity-accounts\\profiles\\slot-4');
     expect(extractProfileHomeFromUserDataDir('/tmp/custom-dir')).toBeNull();
+
+    expect(getAntigravityUserDataDir('/Users/dev', 'darwin')).toBe(
+      path.join('/Users/dev', 'Library', 'Application Support', 'Antigravity'),
+    );
+    expect(getAntigravityUserDataDir('/home/dev', 'linux')).toBe(
+      path.join('/home/dev', '.config', 'Antigravity'),
+    );
+    expect(getAntigravityUserDataDir('C:\\Users\\dev', 'win32')).toBe(
+      path.join('C:\\Users\\dev', 'AppData', 'Roaming', 'Antigravity'),
+    );
+    expect(getDefaultAntigravityAppPath('darwin', {}, '/Users/dev')).toBe(
+      '/Applications/Antigravity.app',
+    );
+    expect(getDefaultAntigravityAppPath('linux', {}, '/home/dev')).toBe('/usr/bin/antigravity');
+    expect(
+      getDefaultAntigravityAppPath(
+        'win32',
+        { LOCALAPPDATA: 'C:\\Users\\dev\\AppData\\Local' },
+        'C:\\Users\\dev',
+      ),
+    ).toContain('Antigravity.exe');
   });
 
   it('filters CDP targets and waits until a workbench page appears', async () => {
@@ -187,14 +226,25 @@ describe('App lifecycle: launch-arg preservation, --env + --args relaunch, and p
   });
 
   it('builds preferred PATH shell hook command and captures hook output & failures', async () => {
-    const wrapped = buildHookShellCommand('node -v', ['/opt/homebrew/opt/node@22/bin']);
-    expect(wrapped).toBe('export PATH=\'/opt/homebrew/opt/node@22/bin\':"$PATH"; node -v');
+    const wrappedUnix = buildHookShellCommand(
+      'node -v',
+      ['/opt/homebrew/opt/node@22/bin'],
+      'darwin',
+    );
+    expect(wrappedUnix).toBe('export PATH=\'/opt/homebrew/opt/node@22/bin\':"$PATH"; node -v');
+    expect(buildHookShellCommand('node -v', ['/opt/homebrew/opt/node@22/bin'], 'win32')).toBe(
+      'node -v',
+    );
 
     const audits: AuditEntry[] = [];
+    const failCmd =
+      process.platform === 'win32'
+        ? 'echo hook_err_detail 1>&2 & exit /b 23'
+        : 'echo "hook_err_detail" >&2; exit 23';
     const result = await runPostRestartCommands(
       [
-        { name: 'OkHook', command: 'echo "hook_stdout_ok"', enabled: true },
-        { name: 'FailHook', command: 'echo "hook_err_detail" >&2; exit 23', enabled: true },
+        { name: 'OkHook', command: 'echo hook_stdout_ok', enabled: true },
+        { name: 'FailHook', command: failCmd, enabled: true },
       ],
       {
         waitForPort: null,
@@ -224,20 +274,8 @@ describe('App lifecycle: launch-arg preservation, --env + --args relaunch, and p
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-devtools-sync-'));
     const profileHome = path.join(tmpDir, 'profile-home');
     const realHome = path.join(tmpDir, 'real-home');
-    const srcPortFile = path.join(
-      profileHome,
-      'Library',
-      'Application Support',
-      'Antigravity',
-      'DevToolsActivePort',
-    );
-    const dstPortFile = path.join(
-      realHome,
-      'Library',
-      'Application Support',
-      'Antigravity',
-      'DevToolsActivePort',
-    );
+    const srcPortFile = path.join(getAntigravityUserDataDir(profileHome), 'DevToolsActivePort');
+    const dstPortFile = path.join(getAntigravityUserDataDir(realHome), 'DevToolsActivePort');
     const marker1 = path.join(tmpDir, 'hook1.txt');
     const marker2 = path.join(tmpDir, 'hook2.txt');
     const markerDisabled = path.join(tmpDir, 'hook-disabled.txt');
@@ -254,11 +292,13 @@ describe('App lifecycle: launch-arg preservation, --env + --args relaunch, and p
       expect(syncedPort).toBe(58321);
       expect(fs.readFileSync(dstPortFile, 'utf8')).toBe('58321\n/devtools/browser/test-uuid\n');
 
+      const writeCmd = (file: string, ch: string) =>
+        process.platform === 'win32' ? `echo|set /p="${ch}">"${file}"` : `printf "${ch}" > "${file}"`;
       await runPostRestartCommands(
         [
-          { name: 'Plugin A', command: `printf "a" > "${marker1}"`, enabled: true },
-          { name: 'Disabled', command: `printf "x" > "${markerDisabled}"`, enabled: false },
-          { name: 'Plugin B', command: `printf "b" > "${marker2}"`, enabled: true },
+          { name: 'Plugin A', command: writeCmd(marker1, 'a'), enabled: true },
+          { name: 'Disabled', command: writeCmd(markerDisabled, 'x'), enabled: false },
+          { name: 'Plugin B', command: writeCmd(marker2, 'b'), enabled: true },
         ],
         {
           waitForPort: null,
@@ -278,7 +318,9 @@ describe('App lifecycle: launch-arg preservation, --env + --args relaunch, and p
     }
   });
 
-  it('injects isolated env and launchArgs via open -n -a --env --args and runs postRestartCommand', async () => {
+  it.runIf(process.platform === 'darwin')(
+    'injects isolated env and launchArgs via open -n -a --env --args and runs postRestartCommand',
+    async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-dummy-app-'));
     const outFile = path.join(tmpDir, 'captured-env.json');
     const hookMarkerFile = path.join(tmpDir, 'hook-ran.txt');

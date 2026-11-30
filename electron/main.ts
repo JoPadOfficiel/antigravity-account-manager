@@ -86,37 +86,56 @@ let activeTerminalSession: TerminalLoginSession | null = null;
 const MAX_AUDIT_ENTRIES = 250;
 
 function createTrayTemplateIcon(): Electron.NativeImage {
-  const size = 18;
+  const size = process.platform === 'darwin' ? 18 : 24;
   const raw = Buffer.alloc(size * (1 + size * 4), 0);
+  const scale = size / 18;
+  const isMac = process.platform === 'darwin';
 
-  const setPixel = (x: number, y: number, alpha: number) => {
+  const setPixel = (x: number, y: number, r: number, g: number, b: number, alpha: number) => {
     if (x < 0 || x >= size || y < 0 || y >= size) return;
     const rowOffset = y * (1 + size * 4);
     const px = rowOffset + 1 + x * 4;
-    raw[px] = 0;
-    raw[px + 1] = 0;
-    raw[px + 2] = 0;
+    raw[px] = r;
+    raw[px + 1] = g;
+    raw[px + 2] = b;
     raw[px + 3] = Math.max(raw[px + 3], Math.min(255, Math.round(alpha)));
   };
 
-  for (let y = 2; y <= 15; y++) {
-    for (let x = 2; x <= 15; x++) {
-      const dx = x - 8.5;
-      const dy = y - 8.5;
-      const r = Math.sqrt(dx * dx + dy * dy);
-      if (r >= 5.6 && r <= 7.2) {
-        setPixel(x, y, 240);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const gx = x / scale;
+      const gy = y / scale;
+      const dx = gx - 8.5;
+      const dy = gy - 8.5;
+      const dist = Math.sqrt(dx * dx + dy * dy);
+      if (!isMac && dist <= 7.8) {
+        setPixel(x, y, 22, 42, 74, dist <= 7.2 ? 255 : 180);
+      }
+      if (dist >= 5.5 && dist <= 7.2) {
+        if (isMac) setPixel(x, y, 0, 0, 0, 240);
+        else setPixel(x, y, 56, 189, 248, 245);
       }
     }
   }
-  for (let x = 5; x <= 12; x++) setPixel(x, 6, 255);
-  setPixel(11, 5, 255);
-  setPixel(10, 4, 255);
-  setPixel(11, 7, 255);
-  for (let x = 5; x <= 12; x++) setPixel(x, 11, 255);
-  setPixel(6, 10, 255);
-  setPixel(7, 13, 255);
-  setPixel(6, 12, 255);
+  const drawScaled = (gx: number, gy: number) => {
+    const x0 = Math.floor(gx * scale);
+    const y0 = Math.floor(gy * scale);
+    const span = isMac ? 1 : Math.ceil(scale);
+    for (let dy = 0; dy < span; dy++) {
+      for (let dx = 0; dx < span; dx++) {
+        if (isMac) setPixel(x0 + dx, y0 + dy, 0, 0, 0, 255);
+        else setPixel(x0 + dx, y0 + dy, 241, 248, 255, 255);
+      }
+    }
+  };
+  for (let x = 5; x <= 12; x++) drawScaled(x, 6);
+  drawScaled(11, 5);
+  drawScaled(10, 4);
+  drawScaled(11, 7);
+  for (let x = 5; x <= 12; x++) drawScaled(x, 11);
+  drawScaled(6, 10);
+  drawScaled(7, 13);
+  drawScaled(6, 12);
 
   const crcTable = new Uint32Array(256);
   for (let n = 0; n < 256; n++) {
@@ -156,7 +175,9 @@ function createTrayTemplateIcon(): Electron.NativeImage {
   ]);
 
   const img = nativeImage.createFromBuffer(png);
-  img.setTemplateImage(true);
+  if (isMac) {
+    img.setTemplateImage(true);
+  }
   return img;
 }
 
@@ -258,10 +279,12 @@ function updateTray(): void {
       : 'Antigravity Account Manager',
   );
 
-  if (data.settings.showTrayAccount) {
-    tray.setTitle(formatTraySlotBadge(activeSlotIndex), { fontType: 'monospaced' });
-  } else {
-    tray.setTitle('');
+  if (process.platform === 'darwin') {
+    if (data.settings.showTrayAccount) {
+      tray.setTitle(formatTraySlotBadge(activeSlotIndex), { fontType: 'monospaced' });
+    } else {
+      tray.setTitle('');
+    }
   }
 
   const menuItems: Electron.MenuItemConstructorOptions[] = [
@@ -327,15 +350,19 @@ function updateTray(): void {
       },
     },
     { type: 'separator' },
-    {
-      label: '状态栏显示槽位编号 (#1/#2)',
-      type: 'checkbox',
-      checked: data.settings.showTrayAccount,
-      click: (item) => {
-        store.updateSettings({ showTrayAccount: item.checked });
-        broadcastState();
-      },
-    },
+    ...(process.platform === 'darwin'
+      ? [
+          {
+            label: '状态栏显示槽位编号 (#1/#2)',
+            type: 'checkbox' as const,
+            checked: data.settings.showTrayAccount,
+            click: (item: Electron.MenuItem) => {
+              store.updateSettings({ showTrayAccount: item.checked });
+              broadcastState();
+            },
+          },
+        ]
+      : []),
     {
       label: '打开主面板',
       click: () => showMainWindow(),
@@ -432,6 +459,7 @@ async function refreshAll(): Promise<AppStateSnapshot> {
     appStatus = enrichAppStatusWithAccount(await getAntigravityAppStatus(settings.antigravityAppPath));
 
     runtimeInfo = {
+      platform: process.platform,
       agyPath,
       agyVersion,
       acpServerVersion: runtimeInfo?.acpServerVersion ?? null,
@@ -1115,6 +1143,24 @@ async function checkAndAutoUpdate(options?: {
       detail: `found v${check.latestVersion} (current=v${check.currentVersion})`,
     });
 
+    if (process.platform !== 'darwin') {
+      const assetHint = check.zipAsset
+        ? `当前系统 (${process.platform}) 支持从 GitHub Releases 下载安装包：${check.zipAsset.name}`
+        : '请前往 GitHub Releases 页面下载对应系统的新版本安装包';
+      updateState = {
+        phase: 'available',
+        currentVersion: check.currentVersion,
+        latestVersion: check.latestVersion,
+        releaseUrl: check.releaseUrl,
+        releaseNotes: check.releaseNotes,
+        assetName: check.zipAsset?.name,
+        checkedAt,
+        message: `发现新版本 v${check.latestVersion}（${assetHint}）`,
+      };
+      broadcastState();
+      return getSnapshotState();
+    }
+
     const targetAppPath = resolveCurrentAppBundlePath();
     if (options?.autoInstall === false || !targetAppPath || !check.zipAsset) {
       const reasonHint = !targetAppPath
@@ -1243,6 +1289,9 @@ function showMainWindow(): void {
 function createMainWindow(): void {
   const isSmokeTest = process.env.ACP_MANAGER_SMOKE_TEST === '1';
 
+  const appIconPath = path.join(__dirname, '../icon.png');
+  const hasAppIcon = fs.existsSync(appIconPath);
+
   mainWindow = new BrowserWindow({
     width: 1100,
     height: 760,
@@ -1250,8 +1299,15 @@ function createMainWindow(): void {
     minHeight: 620,
     show: !isSmokeTest,
     title: 'Antigravity Account Manager',
-    titleBarStyle: 'hiddenInset',
-    trafficLightPosition: { x: 16, y: 16 },
+    ...(process.platform === 'darwin'
+      ? {
+          titleBarStyle: 'hiddenInset' as const,
+          trafficLightPosition: { x: 16, y: 16 },
+        }
+      : {
+          autoHideMenuBar: true,
+          ...(hasAppIcon ? { icon: appIconPath } : {}),
+        }),
     backgroundColor: '#0b0f19',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),

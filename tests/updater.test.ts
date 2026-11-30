@@ -25,26 +25,46 @@ describe('GitHub updater helpers and download verification', () => {
     expect(compareSemver('1.0.1', '1.0.2')).toBeLessThan(0);
   });
 
-  it('selects matching macOS zip asset, verifies SHA-256, and validates URLs', async () => {
-    const { zipAsset, sha256Asset } = selectReleaseAssets(
-      [
-        {
-          name: 'Antigravity-Account-Manager-1.0.2-macOS-arm64.dmg',
-          browser_download_url: 'https://github.com/feiyuggg/antigravity-account-manager/releases/download/v1.0.2/dmg',
-        },
-        {
-          name: 'Antigravity-Account-Manager-1.0.2-macOS-arm64.zip',
-          browser_download_url: 'https://github.com/feiyuggg/antigravity-account-manager/releases/download/v1.0.2/zip',
-        },
-        {
-          name: 'SHA256SUMS.txt',
-          browser_download_url: 'https://github.com/feiyuggg/antigravity-account-manager/releases/download/v1.0.2/SHA256SUMS.txt',
-        },
-      ],
-      'arm64',
-    );
-    expect(zipAsset?.name).toBe('Antigravity-Account-Manager-1.0.2-macOS-arm64.zip');
-    expect(sha256Asset?.name).toBe('SHA256SUMS.txt');
+  it('selects matching platform release assets, verifies SHA-256, and validates URLs', async () => {
+    const sampleAssets = [
+      {
+        name: 'Antigravity-Account-Manager-1.1.0-macOS-arm64.dmg',
+        browser_download_url: 'https://github.com/feiyuggg/antigravity-account-manager/releases/download/v1.1.0/dmg',
+      },
+      {
+        name: 'Antigravity-Account-Manager-1.1.0-macOS-arm64.zip',
+        browser_download_url: 'https://github.com/feiyuggg/antigravity-account-manager/releases/download/v1.1.0/mac-zip',
+      },
+      {
+        name: 'Antigravity-Account-Manager-1.1.0-Windows-x64.zip',
+        browser_download_url: 'https://github.com/feiyuggg/antigravity-account-manager/releases/download/v1.1.0/win-zip',
+      },
+      {
+        name: 'Antigravity-Account-Manager-1.1.0-Linux-x64.tar.gz',
+        browser_download_url: 'https://github.com/feiyuggg/antigravity-account-manager/releases/download/v1.1.0/linux-x64',
+      },
+      {
+        name: 'Antigravity-Account-Manager-1.1.0-Linux-arm64.tar.gz',
+        browser_download_url: 'https://github.com/feiyuggg/antigravity-account-manager/releases/download/v1.1.0/linux-arm64',
+      },
+      {
+        name: 'SHA256SUMS.txt',
+        browser_download_url: 'https://github.com/feiyuggg/antigravity-account-manager/releases/download/v1.1.0/SHA256SUMS.txt',
+      },
+    ];
+
+    const macSelected = selectReleaseAssets(sampleAssets, 'arm64', 'darwin');
+    expect(macSelected.zipAsset?.name).toBe('Antigravity-Account-Manager-1.1.0-macOS-arm64.zip');
+    expect(macSelected.sha256Asset?.name).toBe('SHA256SUMS.txt');
+
+    const winSelected = selectReleaseAssets(sampleAssets, 'x64', 'win32');
+    expect(winSelected.zipAsset?.name).toBe('Antigravity-Account-Manager-1.1.0-Windows-x64.zip');
+
+    const linuxX64 = selectReleaseAssets(sampleAssets, 'x64', 'linux');
+    expect(linuxX64.zipAsset?.name).toBe('Antigravity-Account-Manager-1.1.0-Linux-x64.tar.gz');
+
+    const linuxArm64 = selectReleaseAssets(sampleAssets, 'arm64', 'linux');
+    expect(linuxArm64.zipAsset?.name).toBe('Antigravity-Account-Manager-1.1.0-Linux-arm64.tar.gz');
 
     const parsed = parseSha256Sums(
       'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  Antigravity-Account-Manager-1.0.2-macOS-arm64.dmg\n' +
@@ -140,6 +160,7 @@ describe('GitHub updater helpers and download verification', () => {
         currentVersion: '1.0.2',
         apiUrl: `http://127.0.0.1:${serverPort}/repos/latest`,
         arch: 'arm64',
+        platform: 'darwin',
         allowLoopbackHttp: true,
       });
       expect(checkOutdated.hasUpdate).toBe(true);
@@ -150,6 +171,7 @@ describe('GitHub updater helpers and download verification', () => {
         currentVersion: '1.0.5',
         apiUrl: `http://127.0.0.1:${serverPort}/repos/latest`,
         arch: 'arm64',
+        platform: 'darwin',
         allowLoopbackHttp: true,
       });
       expect(checkSame.hasUpdate).toBe(false);

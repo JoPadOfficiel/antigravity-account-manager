@@ -94,6 +94,11 @@ textarea {
   overflow: hidden;
 }
 
+.app-shell[data-platform='linux'] .titlebar,
+.app-shell[data-platform='win32'] .titlebar {
+  padding-left: 16px;
+}
+
 .titlebar-left,
 .titlebar-center,
 .titlebar-right {

@@ -84,7 +84,7 @@ export function SettingsView({
 
     await onUpdateSettings({
       agyPathOverride: agyInput.trim(),
-      antigravityAppPath: appPathInput.trim() || '/Applications/Antigravity.app',
+      antigravityAppPath: appPathInput.trim() || settings.antigravityAppPath,
       profilesRootDir: profilesDirInput.trim() || settings.profilesRootDir,
       extraLaunchArgs: extraArgsInput.trim(),
       postRestartCommand: '',
@@ -153,9 +153,9 @@ export function SettingsView({
 
         <div className="card setting-row">
           <div className="setting-info">
-            <div className="setting-title">Antigravity.app 安装路径</div>
+            <div className="setting-title">Antigravity 客户端安装路径</div>
             <div className="setting-desc">
-              切换账号后将优雅退出该应用，并通过 macOS <code>open -n -a ... --env</code> 注入隔离环境变量重启。
+              切换账号后将优雅退出该应用，并注入对应槽位的隔离环境变量重新启动（支持 macOS <code>.app</code>、Linux 二进制及 Windows <code>.exe</code>）。
             </div>
           </div>
           <div style={{ minWidth: '300px' }}>
@@ -171,7 +171,7 @@ export function SettingsView({
           <div className="setting-info">
             <div className="setting-title">独立环境槽位根目录</div>
             <div className="setting-desc">
-              每个隔离槽位的 <code>HOME</code>、<code>CFFIXED_USER_HOME</code> 与独立 Keychain 均存放在此目录内。
+              每个隔离槽位的独立 <code>HOME</code> / <code>APPDATA</code> / 配置目录（macOS 含独立 Keychain）均存放在此目录内。
             </div>
           </div>
           <div className="action-group" style={{ minWidth: '340px' }}>
@@ -366,7 +366,7 @@ export function SettingsView({
           <div className="setting-info">
             <div className="setting-title">保持已选账号（手动重开 Antigravity 时自动恢复当前槽位）</div>
             <div className="setting-desc">
-              当本工具在菜单栏运行时，如果你退出后又从程序坞或 Spotlight 手动打开 Antigravity（系统默认会回到原生环境），将自动切回当前激活的隔离槽位并带上启动参数与插件（关闭后仅提示状态不一致）。
+              当本工具在托盘/后台运行时，如果你退出后又从桌面快捷方式或应用菜单手动打开 Antigravity（系统默认会回到原生环境），将自动切回当前激活的隔离槽位并带上启动参数与插件（关闭后仅提示状态不一致）。
             </div>
           </div>
           <label style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
@@ -447,7 +447,7 @@ export function SettingsView({
         <div className="card setting-row">
           <div className="setting-info">
             <div className="setting-title">外观主题</div>
-            <div className="setting-desc">切换浅色 / 深色 / 跟随 macOS 系统外观。</div>
+            <div className="setting-desc">切换浅色 / 深色 / 跟随系统外观。</div>
           </div>
           <select
             className="select"

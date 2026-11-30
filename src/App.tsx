@@ -125,7 +125,7 @@ export default function App() {
   };
 
   return (
-    <div className="app-shell">
+    <div className="app-shell" data-platform={state.runtimeInfo?.platform ?? ''}>
       <Header
         activeTab={activeTab}
         onTabChange={setActiveTab}
@@ -281,8 +281,8 @@ export default function App() {
                     lineHeight: 1.6,
                   }}
                 >
-                  点击下方「一键添加账号」即可自动创建独立隔离的 <code>HOME</code> 与{' '}
-                  <code>CFFIXED_USER_HOME</code> 并直接拉起浏览器完成 <code>agy acp</code> 认证；
+                  点击下方「一键添加账号」即可自动创建独立隔离环境（<code>HOME</code> /{' '}
+                  <code>APPDATA</code>）并直接拉起浏览器完成 <code>agy acp</code> 认证；
                   也可将当前系统已登录环境纳管为第 1 个槽位。
                 </div>
                 <div className="action-group" style={{ justifyContent: 'center' }}>

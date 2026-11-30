@@ -117,10 +117,10 @@ export function AccountFormModal({
               onChange={(e) => setIsolationMode(e.target.value as IsolationMode)}
             >
               <option value="isolated">
-                独立环境变量槽位（推荐：独立 HOME + CFFIXED_USER_HOME + 独立 Keychain）
+                独立环境变量槽位（推荐：独立 HOME / APPDATA / Keychain 隔离环境）
               </option>
               <option value="system" disabled={hasSystemSlot && initial?.isolationMode !== 'system'}>
-                系统默认环境（复用当前 macOS 主目录 ~/.gemini 与默认钥匙串）
+                系统默认环境（复用当前系统主目录 ~/.gemini 与默认凭据环境）
               </option>
             </select>
             {initial && (

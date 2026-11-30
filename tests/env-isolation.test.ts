@@ -104,9 +104,15 @@ describe('Environment isolation & keychain separation', () => {
     );
     fs.mkdirSync(probeCwd, { recursive: true });
 
-    const hostKeychainsBefore = execFileSync('/usr/bin/security', ['list-keychains'], {
-      encoding: 'utf8',
-    });
+    const isDarwin = process.platform === 'darwin';
+    const isWin = process.platform === 'win32';
+    const hasSqlite3 = isDarwin && fs.existsSync('/usr/bin/sqlite3');
+
+    const hostKeychainsBefore = isDarwin
+      ? execFileSync('/usr/bin/security', ['list-keychains'], {
+          encoding: 'utf8',
+        })
+      : '';
 
     try {
       const account = {
@@ -115,7 +121,7 @@ describe('Environment isolation & keychain separation', () => {
         isolationMode: 'isolated' as const,
       };
 
-      // Simulate an real conversation_summaries.db in fakeRealHome AND a stale unshared one in slot-alpha
+      // Simulate a real conversation_summaries.db in fakeRealHome AND a stale unshared one in slot-alpha
       const realAntigravityDir = path.join(fakeRealHome, '.gemini', 'antigravity');
       const realDbPath = path.join(realAntigravityDir, 'conversation_summaries.db');
       const preSlotAntigravityDir = path.join(profilesRoot, 'slot-alpha', '.gemini', 'antigravity');
@@ -182,56 +188,60 @@ describe('Environment isolation & keychain separation', () => {
         }),
         'utf8',
       );
-      // Pre-existing legacy symlink on obsidian-prism-wallpaper.json should be replaced with a regular file.
-      fs.symlinkSync(
-        path.join(fakeRealHome, '.gemini', 'config', 'obsidian-prism-wallpaper.json'),
-        path.join(profilesRoot, 'slot-alpha', '.gemini', 'config', 'obsidian-prism-wallpaper.json'),
-      );
+      if (!isWin) {
+        // Pre-existing legacy symlink on obsidian-prism-wallpaper.json should be replaced with a regular file.
+        fs.symlinkSync(
+          path.join(fakeRealHome, '.gemini', 'config', 'obsidian-prism-wallpaper.json'),
+          path.join(profilesRoot, 'slot-alpha', '.gemini', 'config', 'obsidian-prism-wallpaper.json'),
+        );
+      }
       fs.writeFileSync(path.join(realAntigravityDir, 'agyhub_summaries_proto.pb'), 'proto-v1', 'utf8');
 
-      const schemaSql = `
-        CREATE TABLE conversation_summaries (
-          conversation_id TEXT PRIMARY KEY,
-          title TEXT NOT NULL DEFAULT "",
-          preview TEXT NOT NULL DEFAULT "",
-          step_count INTEGER NOT NULL DEFAULT 0,
-          last_modified_time DATETIME NOT NULL,
-          workspace_uris TEXT NOT NULL,
-          status TEXT NOT NULL DEFAULT "",
-          source TEXT NOT NULL DEFAULT "",
-          project_id TEXT NOT NULL DEFAULT "",
-          agent_name TEXT NOT NULL DEFAULT "",
-          parent_conversation_id TEXT NOT NULL DEFAULT "",
-          nesting_depth INTEGER NOT NULL DEFAULT 0,
-          battle_id TEXT NOT NULL DEFAULT "",
-          winning_conversation_id TEXT NOT NULL DEFAULT "",
-          not_fully_idle NUMERIC NOT NULL DEFAULT false,
-          killed NUMERIC NOT NULL DEFAULT false,
-          last_user_input_time DATETIME NOT NULL,
-          last_user_input_step_index INTEGER NOT NULL DEFAULT -1,
-          app_data_dir TEXT NOT NULL DEFAULT "",
-          raw_summary BLOB,
-          group_id TEXT NOT NULL DEFAULT ""
-        );
-        CREATE TABLE conversation_parents (
-          conversation_id TEXT PRIMARY KEY,
-          parent_id TEXT NOT NULL
-        ) WITHOUT ROWID;
-      `;
-      execFileSync('/usr/bin/sqlite3', [
-        realDbPath,
-        `${schemaSql}
-        INSERT INTO conversation_summaries (conversation_id, title, step_count, last_modified_time, workspace_uris, last_user_input_time, app_data_dir)
-        VALUES ('c1', 'Old Title', 2, '2026-11-26T10:00:00Z', '[]', '2026-11-26T10:00:00Z', 'antigravity'),
-               ('c2', 'Real Only', 4, '2026-11-26T11:00:00Z', '[]', '2026-11-26T11:00:00Z', 'antigravity');`,
-      ]);
-      execFileSync('/usr/bin/sqlite3', [
-        slotDbPath,
-        `${schemaSql}
-        INSERT INTO conversation_summaries (conversation_id, title, step_count, last_modified_time, workspace_uris, last_user_input_time, app_data_dir)
-        VALUES ('c1', 'Newer Slot Title', 8, '2026-11-27T12:00:00Z', '[]', '2026-11-27T12:00:00Z', 'antigravity'),
-               ('c3', 'Slot Only', 3, '2026-11-27T13:00:00Z', '[]', '2026-11-27T13:00:00Z', 'antigravity');`,
-      ]);
+      if (hasSqlite3) {
+        const schemaSql = `
+          CREATE TABLE conversation_summaries (
+            conversation_id TEXT PRIMARY KEY,
+            title TEXT NOT NULL DEFAULT "",
+            preview TEXT NOT NULL DEFAULT "",
+            step_count INTEGER NOT NULL DEFAULT 0,
+            last_modified_time DATETIME NOT NULL,
+            workspace_uris TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT "",
+            source TEXT NOT NULL DEFAULT "",
+            project_id TEXT NOT NULL DEFAULT "",
+            agent_name TEXT NOT NULL DEFAULT "",
+            parent_conversation_id TEXT NOT NULL DEFAULT "",
+            nesting_depth INTEGER NOT NULL DEFAULT 0,
+            battle_id TEXT NOT NULL DEFAULT "",
+            winning_conversation_id TEXT NOT NULL DEFAULT "",
+            not_fully_idle NUMERIC NOT NULL DEFAULT false,
+            killed NUMERIC NOT NULL DEFAULT false,
+            last_user_input_time DATETIME NOT NULL,
+            last_user_input_step_index INTEGER NOT NULL DEFAULT -1,
+            app_data_dir TEXT NOT NULL DEFAULT "",
+            raw_summary BLOB,
+            group_id TEXT NOT NULL DEFAULT ""
+          );
+          CREATE TABLE conversation_parents (
+            conversation_id TEXT PRIMARY KEY,
+            parent_id TEXT NOT NULL
+          ) WITHOUT ROWID;
+        `;
+        execFileSync('/usr/bin/sqlite3', [
+          realDbPath,
+          `${schemaSql}
+          INSERT INTO conversation_summaries (conversation_id, title, step_count, last_modified_time, workspace_uris, last_user_input_time, app_data_dir)
+          VALUES ('c1', 'Old Title', 2, '2026-11-26T10:00:00Z', '[]', '2026-11-26T10:00:00Z', 'antigravity'),
+                 ('c2', 'Real Only', 4, '2026-11-26T11:00:00Z', '[]', '2026-11-26T11:00:00Z', 'antigravity');`,
+        ]);
+        execFileSync('/usr/bin/sqlite3', [
+          slotDbPath,
+          `${schemaSql}
+          INSERT INTO conversation_summaries (conversation_id, title, step_count, last_modified_time, workspace_uris, last_user_input_time, app_data_dir)
+          VALUES ('c1', 'Newer Slot Title', 8, '2026-11-27T12:00:00Z', '[]', '2026-11-27T12:00:00Z', 'antigravity'),
+                 ('c3', 'Slot Only', 3, '2026-11-27T13:00:00Z', '[]', '2026-11-27T13:00:00Z', 'antigravity');`,
+        ]);
+      }
 
       const built = await ensureIsolatedProfileReady(account, {
         profilesRootDir: profilesRoot,
@@ -242,18 +252,25 @@ describe('Environment isolation & keychain separation', () => {
       });
 
       expect(built.env.HOME).toBe(built.profileHome);
-      expect(built.env.CFFIXED_USER_HOME).toBe(built.profileHome);
+      if (isDarwin) {
+        expect(built.env.CFFIXED_USER_HOME).toBe(built.profileHome);
+        expect(fs.lstatSync(path.join(built.profileHome, '.zshrc')).isSymbolicLink()).toBe(true);
+        expect(fs.lstatSync(path.join(built.profileHome, 'Library')).isSymbolicLink()).toBe(false);
+      } else if (isWin) {
+        expect(built.env.USERPROFILE).toBe(built.profileHome);
+        expect(built.env.APPDATA).toBe(path.join(built.profileHome, 'AppData', 'Roaming'));
+        expect(built.env.LOCALAPPDATA).toBe(path.join(built.profileHome, 'AppData', 'Local'));
+      } else {
+        expect(built.env.CFFIXED_USER_HOME).toBeUndefined();
+      }
       expect(built.env.AGY_PROFILE_ID).toBe('slot-alpha');
       expect(built.env.AGY_PROFILE_MODE).toBe('isolated');
 
-      // .zshrc, skills, projects, conversations, brain, annotations are symlinked,
-      // while .gemini, .gemini/antigravity, and Library remain real directories
-      expect(fs.lstatSync(path.join(built.profileHome, '.zshrc')).isSymbolicLink()).toBe(true);
+      // .gemini and .gemini/antigravity remain real directories while skills/projects/conversations link across
       expect(fs.lstatSync(path.join(built.profileHome, '.gemini')).isSymbolicLink()).toBe(false);
       expect(
         fs.lstatSync(path.join(built.profileHome, '.gemini', 'antigravity')).isSymbolicLink(),
       ).toBe(false);
-      expect(fs.lstatSync(path.join(built.profileHome, 'Library')).isSymbolicLink()).toBe(false);
       expect(
         fs
           .lstatSync(path.join(built.profileHome, '.gemini', 'config', 'skills'))
@@ -356,54 +373,57 @@ describe('Environment isolation & keychain separation', () => {
       const realConvosDir = path.join(fakeRealHome, '.gemini', 'antigravity', 'conversations');
       expect(fs.existsSync(path.join(realConvosDir, 'real-only.db'))).toBe(true);
       expect(fs.existsSync(path.join(realConvosDir, 'slot-only.db'))).toBe(true);
-      const slotDbLink = path.join(
-        built.profileHome,
-        '.gemini',
-        'antigravity',
-        'conversation_summaries.db',
-      );
-      expect(fs.lstatSync(slotDbLink).isSymbolicLink()).toBe(true);
-      expect(
-        fs
-          .lstatSync(path.join(built.profileHome, '.gemini', 'antigravity', 'agyhub_summaries_proto.pb'))
-          .isSymbolicLink(),
-      ).toBe(true);
 
-      const mergedRows = execFileSync(
-        '/usr/bin/sqlite3',
-        [realDbPath, 'SELECT conversation_id, title FROM conversation_summaries ORDER BY conversation_id;'],
-        { encoding: 'utf8' },
-      );
-      expect(mergedRows.trim().split(/\r?\n/)).toEqual([
-        'c1|Newer Slot Title',
-        'c2|Real Only',
-        'c3|Slot Only',
-      ]);
+      if (hasSqlite3) {
+        const slotDbLink = path.join(
+          built.profileHome,
+          '.gemini',
+          'antigravity',
+          'conversation_summaries.db',
+        );
+        expect(fs.lstatSync(slotDbLink).isSymbolicLink()).toBe(true);
+        expect(
+          fs
+            .lstatSync(path.join(built.profileHome, '.gemini', 'antigravity', 'agyhub_summaries_proto.pb'))
+            .isSymbolicLink(),
+        ).toBe(true);
 
-      // A brand-new second slot immediately inherits all merged conversations via symlink
-      const betaBuilt = await ensureIsolatedProfileReady(
-        { id: 'slot-beta', nickname: 'Beta 槽位', isolationMode: 'isolated' },
-        {
-          profilesRootDir: profilesRoot,
-          realHome: fakeRealHome,
-          shareConversationsAndProjects: true,
-          shareGlobalCustomizations: true,
-          symlinkShellConfig: true,
-        },
-      );
-      const betaDbLink = path.join(
-        betaBuilt.profileHome,
-        '.gemini',
-        'antigravity',
-        'conversation_summaries.db',
-      );
-      expect(fs.lstatSync(betaDbLink).isSymbolicLink()).toBe(true);
-      const betaRows = execFileSync(
-        '/usr/bin/sqlite3',
-        [betaDbLink, 'SELECT count(*) FROM conversation_summaries;'],
-        { encoding: 'utf8' },
-      ).trim();
-      expect(betaRows).toBe('3');
+        const mergedRows = execFileSync(
+          '/usr/bin/sqlite3',
+          [realDbPath, 'SELECT conversation_id, title FROM conversation_summaries ORDER BY conversation_id;'],
+          { encoding: 'utf8' },
+        );
+        expect(mergedRows.trim().split(/\r?\n/)).toEqual([
+          'c1|Newer Slot Title',
+          'c2|Real Only',
+          'c3|Slot Only',
+        ]);
+
+        // A brand-new second slot immediately inherits all merged conversations via symlink
+        const betaBuilt = await ensureIsolatedProfileReady(
+          { id: 'slot-beta', nickname: 'Beta 槽位', isolationMode: 'isolated' },
+          {
+            profilesRootDir: profilesRoot,
+            realHome: fakeRealHome,
+            shareConversationsAndProjects: true,
+            shareGlobalCustomizations: true,
+            symlinkShellConfig: true,
+          },
+        );
+        const betaDbLink = path.join(
+          betaBuilt.profileHome,
+          '.gemini',
+          'antigravity',
+          'conversation_summaries.db',
+        );
+        expect(fs.lstatSync(betaDbLink).isSymbolicLink()).toBe(true);
+        const betaRows = execFileSync(
+          '/usr/bin/sqlite3',
+          [betaDbLink, 'SELECT count(*) FROM conversation_summaries;'],
+          { encoding: 'utf8' },
+        ).trim();
+        expect(betaRows).toBe('3');
+      }
 
       // Toggling shareConversationsAndProjects to false unlinks cleanly without harming fakeRealHome
       await ensureIsolatedProfileReady(account, {
@@ -430,19 +450,21 @@ describe('Environment isolation & keychain separation', () => {
         symlinkShellConfig: true,
       });
 
-      const kcPath = path.join(built.profileHome, 'Library', 'Keychains', 'login.keychain-db');
-      expect(fs.existsSync(kcPath)).toBe(true);
+      if (isDarwin) {
+        const kcPath = path.join(built.profileHome, 'Library', 'Keychains', 'login.keychain-db');
+        expect(fs.existsSync(kcPath)).toBe(true);
 
-      const isolatedKeychains = execFileSync('/usr/bin/security', ['list-keychains'], {
-        env: built.env,
-        encoding: 'utf8',
-      });
-      expect(isolatedKeychains).toContain(kcPath);
+        const isolatedKeychains = execFileSync('/usr/bin/security', ['list-keychains'], {
+          env: built.env,
+          encoding: 'utf8',
+        });
+        expect(isolatedKeychains).toContain(kcPath);
 
-      const hostKeychainsAfter = execFileSync('/usr/bin/security', ['list-keychains'], {
-        encoding: 'utf8',
-      });
-      expect(hostKeychainsAfter).toBe(hostKeychainsBefore);
+        const hostKeychainsAfter = execFileSync('/usr/bin/security', ['list-keychains'], {
+          encoding: 'utf8',
+        });
+        expect(hostKeychainsAfter).toBe(hostKeychainsBefore);
+      }
 
       // Verify real `agy acp` sees an unauthenticated fresh isolated profile (read-only probe)
       const agyPath = resolveAgyBinary();
@@ -478,4 +500,46 @@ describe('Environment isolation & keychain separation', () => {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   }, 20000);
+
+  it('builds platform-specific isolated env variables for darwin, linux, and win32', () => {
+    const slot = { id: 'slot-cross', isolationMode: 'isolated' as const };
+    const sysSlot = { id: 'sys-cross', isolationMode: 'system' as const };
+
+    const macBuilt = buildProfileEnv(slot, {
+      profilesRootDir: '/Users/dev/.antigravity-accounts/profiles',
+      realHome: '/Users/dev',
+      platform: 'darwin',
+    });
+    expect(macBuilt.envPreview.CFFIXED_USER_HOME).toBe(macBuilt.profileHome);
+    expect(macBuilt.envPreview.USERPROFILE).toBeUndefined();
+
+    const linuxBuilt = buildProfileEnv(slot, {
+      profilesRootDir: '/home/dev/.antigravity-accounts/profiles',
+      realHome: '/home/dev',
+      platform: 'linux',
+    });
+    expect(linuxBuilt.envPreview.HOME).toBe(linuxBuilt.profileHome);
+    expect(linuxBuilt.envPreview.CFFIXED_USER_HOME).toBeUndefined();
+    expect(linuxBuilt.envPreview.XDG_CONFIG_HOME).toBe(path.join(linuxBuilt.profileHome, '.config'));
+
+    const winBuilt = buildProfileEnv(slot, {
+      profilesRootDir: 'C:\\Users\\dev\\.antigravity-accounts\\profiles',
+      realHome: 'C:\\Users\\dev',
+      platform: 'win32',
+    });
+    expect(winBuilt.envPreview.USERPROFILE).toBe(winBuilt.profileHome);
+    expect(winBuilt.envPreview.APPDATA).toBe(path.join(winBuilt.profileHome, 'AppData', 'Roaming'));
+    expect(winBuilt.envPreview.LOCALAPPDATA).toBe(
+      path.join(winBuilt.profileHome, 'AppData', 'Local'),
+    );
+    expect(winBuilt.envPreview.CFFIXED_USER_HOME).toBeUndefined();
+
+    const winSysBuilt = buildProfileEnv(sysSlot, {
+      profilesRootDir: 'C:\\Users\\dev\\.antigravity-accounts\\profiles',
+      realHome: 'C:\\Users\\dev',
+      platform: 'win32',
+    });
+    expect(winSysBuilt.envPreview.USERPROFILE).toBe(winSysBuilt.profileHome);
+    expect(winSysBuilt.envPreview.AGY_PROFILE_MODE).toBe('system');
+  });
 });

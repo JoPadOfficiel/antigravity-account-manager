@@ -154,6 +154,8 @@ export class AcpClient {
     const child = spawn(this.agyPath, spawnArgs, {
       stdio: ['pipe', 'pipe', 'pipe'],
       env: this.env,
+      windowsHide: true,
+      shell: process.platform === 'win32' && /\.(cmd|bat)$/i.test(this.agyPath),
     });
     this.child = child;
 
@@ -555,6 +557,8 @@ export class TerminalLoginSession {
       const child = spawn(this.agyPath, this.args, {
         stdio: ['pipe', 'pipe', 'pipe'],
         env: this.env,
+        windowsHide: true,
+        shell: process.platform === 'win32' && /\.(cmd|bat)$/i.test(this.agyPath),
       });
       this.child = child;
 

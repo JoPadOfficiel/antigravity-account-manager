@@ -17,7 +17,47 @@ const execFileAsync = promisify(execFile);
 
 export type AuditSink = (entry: AuditEntry) => void;
 
-export const DEFAULT_ANTIGRAVITY_APP_PATH = '/Applications/Antigravity.app';
+export function getDefaultAntigravityAppPath(
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = os.homedir(),
+): string {
+  if (platform === 'darwin') {
+    return '/Applications/Antigravity.app';
+  }
+  if (platform === 'win32') {
+    const localAppData = env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
+    const programFiles = env.ProgramFiles || 'C:\\Program Files';
+    const candidates = [
+      path.join(localAppData, 'Programs', 'Antigravity', 'Antigravity.exe'),
+      path.join(localAppData, 'Antigravity', 'Antigravity.exe'),
+      path.join(programFiles, 'Antigravity', 'Antigravity.exe'),
+    ];
+    return candidates.find((p) => fs.existsSync(p)) ?? candidates[0];
+  }
+  const candidates = [
+    '/usr/bin/antigravity',
+    '/opt/Antigravity/antigravity',
+    '/usr/local/bin/antigravity',
+    path.join(home, '.local', 'bin', 'antigravity'),
+  ];
+  return candidates.find((p) => fs.existsSync(p)) ?? candidates[0];
+}
+
+export const DEFAULT_ANTIGRAVITY_APP_PATH = getDefaultAntigravityAppPath();
+
+export function getAntigravityUserDataDir(
+  baseHome: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  if (platform === 'darwin') {
+    return path.join(baseHome, 'Library', 'Application Support', 'Antigravity');
+  }
+  if (platform === 'win32') {
+    return path.join(baseHome, 'AppData', 'Roaming', 'Antigravity');
+  }
+  return path.join(baseHome, '.config', 'Antigravity');
+}
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -33,21 +73,92 @@ function getAppMacOsDirPrefix(appPath: string): string {
   return path.join(resolved, 'Contents', 'MacOS') + path.sep;
 }
 
+async function queryWindowsProcesses(): Promise<
+  Array<{ pid: number; ppid: number; exePath: string; command: string }>
+> {
+  const { stdout } = await execFileAsync(
+    'powershell.exe',
+    [
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,ExecutablePath,CommandLine | ConvertTo-Json -Compress',
+    ],
+    {
+      env: buildBaseEnv(),
+      timeout: 8000,
+      maxBuffer: 8 * 1024 * 1024,
+      windowsHide: true,
+    },
+  );
+  const trimmed = stdout.trim();
+  if (!trimmed) return [];
+  const parsed = JSON.parse(trimmed) as unknown;
+  const rows = Array.isArray(parsed) ? parsed : [parsed];
+  const result: Array<{ pid: number; ppid: number; exePath: string; command: string }> = [];
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue;
+    const r = row as Record<string, unknown>;
+    const pid = Number(r.ProcessId);
+    const ppid = Number(r.ParentProcessId ?? 0);
+    if (!Number.isFinite(pid) || pid <= 0) continue;
+    result.push({
+      pid,
+      ppid: Number.isFinite(ppid) ? ppid : 0,
+      exePath: typeof r.ExecutablePath === 'string' ? r.ExecutablePath : '',
+      command: typeof r.CommandLine === 'string' ? r.CommandLine : '',
+    });
+  }
+  return result;
+}
+
 /**
- * Find all PIDs whose executable path resides inside `<appPath>/Contents/MacOS/`.
- * Uses `ps -ax -o pid=,ppid=,command=` directly without shelling out.
+ * Find all PIDs belonging to the target Antigravity installation across macOS, Linux, and Windows.
  */
 export async function findAppProcessPids(
   appPath: string,
 ): Promise<Array<{ pid: number; ppid: number; command: string }>> {
-  const macOsPrefix = getAppMacOsDirPrefix(appPath);
-  const rawPrefix = path.join(appPath, 'Contents', 'MacOS') + path.sep;
+  if (process.platform === 'win32') {
+    const resolvedApp = (() => {
+      try {
+        return fs.realpathSync(appPath);
+      } catch {
+        return appPath;
+      }
+    })();
+    const targets = [resolvedApp.toLowerCase(), appPath.toLowerCase()];
+    const targetDir = path.dirname(resolvedApp).toLowerCase() + path.sep;
+    const rows = await queryWindowsProcesses();
+    return rows
+      .filter((r) => {
+        if (r.pid === process.pid) return false;
+        const exeLow = r.exePath.toLowerCase();
+        const cmdLow = r.command.toLowerCase();
+        return (
+          targets.some((t) => exeLow === t || cmdLow.includes(t)) ||
+          (targetDir.length > 3 && exeLow.startsWith(targetDir))
+        );
+      })
+      .map((r) => ({ pid: r.pid, ppid: r.ppid, command: r.command || r.exePath }));
+  }
 
-  const { stdout } = await execFileAsync('/bin/ps', ['-ax', '-o', 'pid=,ppid=,command='], {
+  const psBin = fs.existsSync('/bin/ps') ? '/bin/ps' : 'ps';
+  const { stdout } = await execFileAsync(psBin, ['-ax', '-o', 'pid=,ppid=,command='], {
     env: buildBaseEnv(),
     timeout: 5000,
     maxBuffer: 4 * 1024 * 1024,
   });
+
+  const macOsPrefix = getAppMacOsDirPrefix(appPath);
+  const rawPrefix = path.join(appPath, 'Contents', 'MacOS') + path.sep;
+  let resolvedApp = appPath;
+  try {
+    resolvedApp = fs.realpathSync(appPath);
+  } catch {
+    // keep raw path
+  }
+  const appDirPrefix =
+    process.platform !== 'darwin' ? path.dirname(resolvedApp) + path.sep : '';
 
   const matches: Array<{ pid: number; ppid: number; command: string }> = [];
   for (const line of stdout.split(/\r?\n/)) {
@@ -59,22 +170,47 @@ export async function findAppProcessPids(
     const ppid = Number(match[2]);
     const command = match[3];
     if (pid === process.pid) continue;
-    if (command.includes(macOsPrefix) || command.includes(rawPrefix)) {
-      matches.push({ pid, ppid, command });
+
+    if (process.platform === 'darwin') {
+      if (command.includes(macOsPrefix) || command.includes(rawPrefix)) {
+        matches.push({ pid, ppid, command });
+      }
+    } else {
+      const matched =
+        command.includes(resolvedApp) ||
+        command.includes(appPath) ||
+        (appDirPrefix.length > 5 &&
+          appDirPrefix !== '/usr/bin/' &&
+          appDirPrefix !== '/usr/local/bin/' &&
+          command.includes(appDirPrefix));
+      if (matched) {
+        matches.push({ pid, ppid, command });
+      }
     }
   }
   return matches;
 }
 
 export function extractProfileHomeFromUserDataDir(userDataDir: string): string | null {
-  const trimmed = userDataDir.trim();
-  if (!trimmed) return null;
-  const suffix = `${path.sep}Library${path.sep}Application Support${path.sep}Antigravity`;
-  if (!trimmed.endsWith(suffix)) {
-    return null;
+  const cleaned = userDataDir.trim().replace(/^["']+|["']+$/g, '');
+  if (!cleaned) return null;
+
+  const patterns = [
+    /[\\/]Library[\\/]Application Support[\\/]Antigravity$/i,
+    /[\\/]\.config[\\/]Antigravity$/i,
+    /[\\/]AppData[\\/]Roaming[\\/]Antigravity$/i,
+  ];
+
+  let homeCandidate: string | null = null;
+  for (const re of patterns) {
+    const m = cleaned.match(re);
+    if (m && typeof m.index === 'number') {
+      homeCandidate = cleaned.slice(0, m.index);
+      break;
+    }
   }
-  const homeCandidate = trimmed.slice(0, trimmed.length - suffix.length);
   if (!homeCandidate) return null;
+
   try {
     return fs.realpathSync(homeCandidate);
   } catch {
@@ -86,6 +222,44 @@ export async function detectRunningProfileHome(
   appPath: string,
   rootPids?: number[],
 ): Promise<string | null> {
+  const rootSet = rootPids && rootPids.length > 0 ? new Set(rootPids) : null;
+  let fallbackMatch: string | null = null;
+
+  if (process.platform === 'win32') {
+    const resolvedApp = (() => {
+      try {
+        return fs.realpathSync(appPath);
+      } catch {
+        return appPath;
+      }
+    })();
+    const appDir = path.dirname(resolvedApp).toLowerCase() + path.sep;
+    const rows = await queryWindowsProcesses();
+    for (const r of rows) {
+      const exeLow = r.exePath.toLowerCase();
+      const cmdLow = r.command.toLowerCase();
+      if (
+        exeLow !== resolvedApp.toLowerCase() &&
+        exeLow !== appPath.toLowerCase() &&
+        !(appDir.length > 3 && exeLow.startsWith(appDir)) &&
+        !cmdLow.includes(appPath.toLowerCase())
+      ) {
+        continue;
+      }
+      const dirMatch =
+        r.command.match(/--user-data-dir="([^"]+)"/) ??
+        r.command.match(/--user-data-dir=([^\s]+)/);
+      if (!dirMatch) continue;
+      const profileHome = extractProfileHomeFromUserDataDir(dirMatch[1]);
+      if (!profileHome) continue;
+      if (!rootSet || rootSet.has(r.ppid) || rootSet.has(r.pid)) {
+        return profileHome;
+      }
+      if (!fallbackMatch) fallbackMatch = profileHome;
+    }
+    return fallbackMatch;
+  }
+
   let resolvedApp = appPath;
   try {
     resolvedApp = fs.realpathSync(appPath);
@@ -96,31 +270,37 @@ export async function detectRunningProfileHome(
     path.join(resolvedApp, 'Contents', 'Frameworks') + path.sep,
     path.join(appPath, 'Contents', 'Frameworks') + path.sep,
   ];
+  const psBin = fs.existsSync('/bin/ps') ? '/bin/ps' : 'ps';
 
-  const { stdout } = await execFileAsync('/bin/ps', ['-ax', '-o', 'pid=,ppid=,command='], {
+  const { stdout } = await execFileAsync(psBin, ['-ax', '-o', 'pid=,ppid=,command='], {
     env: buildBaseEnv(),
     timeout: 5000,
     maxBuffer: 4 * 1024 * 1024,
   });
-
-  const rootSet = rootPids && rootPids.length > 0 ? new Set(rootPids) : null;
-  let fallbackMatch: string | null = null;
 
   for (const line of stdout.split(/\r?\n/)) {
     const trimmed = line.trim();
     if (!trimmed) continue;
     const match = trimmed.match(/^(\d+)\s+(\d+)\s+(.+)$/);
     if (!match) continue;
+    const pid = Number(match[1]);
     const ppid = Number(match[2]);
     const command = match[3];
 
-    if (!frameworksPrefixes.some((p) => command.includes(p))) continue;
-    const dirMatch = command.match(/--user-data-dir=(.+?)(?=\s+--|$)/);
+    if (process.platform === 'darwin') {
+      if (!frameworksPrefixes.some((p) => command.includes(p))) continue;
+    } else if (!command.includes(resolvedApp) && !command.includes(appPath)) {
+      continue;
+    }
+
+    const dirMatch =
+      command.match(/--user-data-dir="([^"]+)"/) ??
+      command.match(/--user-data-dir=(.+?)(?=\s+--|$)/);
     if (!dirMatch) continue;
     const profileHome = extractProfileHomeFromUserDataDir(dirMatch[1]);
     if (!profileHome) continue;
 
-    if (!rootSet || rootSet.has(ppid)) {
+    if (!rootSet || rootSet.has(ppid) || rootSet.has(pid)) {
       return profileHome;
     }
     if (!fallbackMatch) {
@@ -333,19 +513,41 @@ export async function quitAppGracefully(
       return;
     }
 
-    // Attempt gentle Cocoa quit via AppleScript first for standard GUI apps, then SIGTERM root PIDs.
-    try {
-      await execFileAsync(
-        '/usr/bin/osascript',
-        ['-e', `tell application ${JSON.stringify(appPath)} to quit`],
-        { env: buildBaseEnv(), timeout: 2500 },
-      );
-    } catch {
-      // Fallback to SIGTERM below (e.g. non-Cocoa helper or headless bundle)
-    }
+    if (process.platform === 'darwin') {
+      // Attempt gentle Cocoa quit via AppleScript first for standard GUI apps, then SIGTERM root PIDs.
+      try {
+        await execFileAsync(
+          '/usr/bin/osascript',
+          ['-e', `tell application ${JSON.stringify(appPath)} to quit`],
+          { env: buildBaseEnv(), timeout: 2500 },
+        );
+      } catch {
+        // Fallback to SIGTERM below (e.g. non-Cocoa helper or headless bundle)
+      }
 
-    procs = await findAppProcessPids(appPath);
-    if (procs.length > 0) {
+      procs = await findAppProcessPids(appPath);
+      if (procs.length > 0) {
+        for (const pid of getMainBundleProcessPids(procs)) {
+          try {
+            process.kill(pid, 'SIGTERM');
+          } catch {
+            // already exited
+          }
+        }
+      }
+    } else if (process.platform === 'win32') {
+      for (const pid of getMainBundleProcessPids(procs)) {
+        try {
+          await execFileAsync('taskkill', ['/PID', String(pid), '/T'], {
+            env: buildBaseEnv(),
+            timeout: 4000,
+            windowsHide: true,
+          });
+        } catch {
+          // ignore
+        }
+      }
+    } else {
       for (const pid of getMainBundleProcessPids(procs)) {
         try {
           process.kill(pid, 'SIGTERM');
@@ -374,11 +576,25 @@ export async function quitAppGracefully(
     }
 
     // Force-kill straggler helper processes after graceful timeout
-    for (const proc of procs) {
-      try {
-        process.kill(proc.pid, 'SIGKILL');
-      } catch {
-        // ignore
+    if (process.platform === 'win32') {
+      for (const proc of procs) {
+        try {
+          await execFileAsync('taskkill', ['/F', '/PID', String(proc.pid), '/T'], {
+            env: buildBaseEnv(),
+            timeout: 3000,
+            windowsHide: true,
+          });
+        } catch {
+          // ignore
+        }
+      }
+    } else {
+      for (const proc of procs) {
+        try {
+          process.kill(proc.pid, 'SIGKILL');
+        } catch {
+          // ignore
+        }
       }
     }
 
@@ -451,22 +667,50 @@ export async function launchAppWithEnv(
   });
 
   try {
-    const args: string[] = [];
-    if (options?.waitForExit) {
-      args.push('-W');
-    }
-    args.push('-n', '-a', appPath);
-    for (const [key, value] of Object.entries(envMap)) {
-      args.push('--env', `${key}=${value}`);
-    }
-    if (launchArgs.length > 0) {
-      args.push('--args', ...launchArgs);
-    }
+    if (process.platform === 'darwin') {
+      const args: string[] = [];
+      if (options?.waitForExit) {
+        args.push('-W');
+      }
+      args.push('-n', '-a', appPath);
+      for (const [key, value] of Object.entries(envMap)) {
+        args.push('--env', `${key}=${value}`);
+      }
+      if (launchArgs.length > 0) {
+        args.push('--args', ...launchArgs);
+      }
 
-    await execFileAsync('/usr/bin/open', args, {
-      env: buildBaseEnv(),
-      timeout: options?.waitForExit ? 15000 : 10000,
-    });
+      await execFileAsync('/usr/bin/open', args, {
+        env: buildBaseEnv(),
+        timeout: options?.waitForExit ? 15000 : 10000,
+      });
+    } else {
+      const child = spawn(appPath, launchArgs, {
+        detached: !options?.waitForExit,
+        stdio: 'ignore',
+        env: buildBaseEnv(envMap),
+        windowsHide: false,
+      });
+      if (options?.waitForExit) {
+        await new Promise<void>((resolve, reject) => {
+          child.once('error', reject);
+          child.once('exit', () => resolve());
+        });
+      } else {
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(() => {
+            child.removeListener('error', onErr);
+            child.unref();
+            resolve();
+          }, 150);
+          const onErr = (err: Error) => {
+            clearTimeout(timer);
+            reject(err);
+          };
+          child.once('error', onErr);
+        });
+      }
+    }
 
     options?.onAudit?.({
       id: auditId,
@@ -505,20 +749,8 @@ export async function syncDevToolsActivePort(options: {
   onAudit?: AuditSink;
 }): Promise<number | null> {
   const realHome = options.realHome ?? os.homedir();
-  const srcPath = path.join(
-    options.profileHome,
-    'Library',
-    'Application Support',
-    'Antigravity',
-    'DevToolsActivePort',
-  );
-  const dstPath = path.join(
-    realHome,
-    'Library',
-    'Application Support',
-    'Antigravity',
-    'DevToolsActivePort',
-  );
+  const srcPath = path.join(getAntigravityUserDataDir(options.profileHome), 'DevToolsActivePort');
+  const dstPath = path.join(getAntigravityUserDataDir(realHome), 'DevToolsActivePort');
 
   const timeoutMs = options.timeoutMs ?? 12000;
   const deadline = Date.now() + timeoutMs;
@@ -673,8 +905,9 @@ export async function waitForAntigravityCdpPage(
 export function buildHookShellCommand(
   command: string,
   preferredBinDirs: string[] = getPreferredRuntimeBinDirs(),
+  platform: NodeJS.Platform = process.platform,
 ): string {
-  if (preferredBinDirs.length === 0) {
+  if (platform === 'win32' || preferredBinDirs.length === 0) {
     return command;
   }
   const joined = preferredBinDirs.join(':').replace(/'/g, "'\\''");
@@ -721,11 +954,27 @@ async function executeSingleHook(
   let child: ReturnType<typeof spawn>;
   try {
     logFd = fs.openSync(logPath, 'w');
-    child = spawn('/bin/zsh', ['-lc', shellCommand], {
-      detached: true,
-      stdio: ['ignore', logFd, logFd],
-      env: buildBaseEnv(),
-    });
+    if (process.platform === 'win32') {
+      const cmdExe = process.env.COMSPEC || 'cmd.exe';
+      child = spawn(cmdExe, ['/d', '/s', '/c', shellCommand], {
+        detached: true,
+        stdio: ['ignore', logFd, logFd],
+        env: buildBaseEnv(),
+        windowsHide: true,
+      });
+    } else {
+      const unixShell =
+        process.platform === 'darwin'
+          ? '/bin/zsh'
+          : fs.existsSync('/bin/bash')
+            ? '/bin/bash'
+            : '/bin/sh';
+      child = spawn(unixShell, ['-lc', shellCommand], {
+        detached: true,
+        stdio: ['ignore', logFd, logFd],
+        env: buildBaseEnv(),
+      });
+    }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     fs.rmSync(logPath, { force: true });
