@@ -230,7 +230,7 @@ function buildDemoSnapshot(overrides = {}) {
     },
     updateState: {
       phase: 'idle',
-      currentVersion: '1.2.0',
+      currentVersion: '1.2.1',
       releaseUrl: 'https://github.com/feiyuggg/antigravity-account-manager/releases',
       message: '',
     },

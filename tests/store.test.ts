@@ -64,7 +64,7 @@ describe('ProfileStore', () => {
 
   it('generates sequential account defaults, reuses gaps, and defaults to auto language', () => {
     const defaults = createDefaultSettings();
-    expect(defaults.defaultAuthMode).toBe('oauth-personal');
+    expect(defaults.defaultAuthMode).toBe('terminal-login');
     expect(defaults.language).toBe('auto');
 
     const enDefault = generateNextAccountDefaults([], 'en');

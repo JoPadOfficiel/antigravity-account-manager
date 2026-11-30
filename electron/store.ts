@@ -52,7 +52,7 @@ export function createDefaultSettings(): AppSettings {
     agyPathOverride: '',
     antigravityAppPath: DEFAULT_ANTIGRAVITY_APP_PATH,
     profilesRootDir: getDefaultProfilesRootDir(),
-    defaultAuthMode: 'oauth-personal',
+    defaultAuthMode: 'terminal-login',
     extraLaunchArgs: '',
     postRestartCommand: '',
     postRestartCommands: [],

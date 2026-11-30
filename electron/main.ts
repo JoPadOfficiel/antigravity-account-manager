@@ -884,7 +884,10 @@ async function startLoginFlow(input: LoginStartInput): Promise<void> {
   }
 }
 
-async function startQuickAddAccount(options?: { restartAfterLogin?: boolean }): Promise<void> {
+async function startQuickAddAccount(options?: {
+  restartAfterLogin?: boolean;
+  authMode?: AuthMode;
+}): Promise<void> {
   const lang = getResolvedLanguage();
   const m = getMessages(lang).main;
   if (isWorkflowRunning()) {
@@ -892,12 +895,13 @@ async function startQuickAddAccount(options?: { restartAfterLogin?: boolean }): 
   }
 
   const settings = store.getSettings();
+  const authMode: AuthMode = options?.authMode ?? settings.defaultAuthMode ?? 'terminal-login';
   const agyPath = resolveAgyBinary(settings.agyPathOverride);
   if (!agyPath) {
     workflowState = {
       kind: 'quick_add',
       phase: 'error',
-      authMode: 'oauth-personal',
+      authMode,
       autoCreatedAccount: true,
       message: m.quickAddFailedTitle,
       error: m.agyNotFoundDetail,
@@ -912,7 +916,7 @@ async function startQuickAddAccount(options?: { restartAfterLogin?: boolean }): 
       nickname: defaults.nickname,
       color: defaults.color,
       isolationMode: 'isolated',
-      preferredAuthMode: 'oauth-personal',
+      preferredAuthMode: authMode,
     },
     lang,
   );
@@ -935,7 +939,7 @@ async function startQuickAddAccount(options?: { restartAfterLogin?: boolean }): 
       kind: 'quick_add',
       phase: 'preparing_env',
       targetAccountId: created.id,
-      authMode: 'oauth-personal',
+      authMode,
       restartAfterLogin: Boolean(options?.restartAfterLogin),
       autoCreatedAccount: true,
       message: m.quickAddPreparing(created.nickname),
@@ -956,7 +960,7 @@ async function startQuickAddAccount(options?: { restartAfterLogin?: boolean }): 
 
     await executeAcpLoginInProfile(
       created,
-      'oauth-personal',
+      authMode,
       agyPath,
       built.env,
       abortController.signal,
@@ -990,7 +994,7 @@ async function startQuickAddAccount(options?: { restartAfterLogin?: boolean }): 
       kind: 'quick_add',
       phase: 'done',
       targetAccountId: latestCreated.id,
-      authMode: 'oauth-personal',
+      authMode,
       restartAfterLogin: Boolean(options?.restartAfterLogin),
       autoCreatedAccount: true,
       message: options?.restartAfterLogin
@@ -1021,7 +1025,7 @@ async function startQuickAddAccount(options?: { restartAfterLogin?: boolean }): 
       workflowState = {
         kind: 'quick_add',
         phase: 'cancelled',
-        authMode: 'oauth-personal',
+        authMode,
         autoCreatedAccount: true,
         message: m.quickAddCancelled,
       };
@@ -1029,7 +1033,7 @@ async function startQuickAddAccount(options?: { restartAfterLogin?: boolean }): 
       workflowState = {
         kind: 'quick_add',
         phase: 'error',
-        authMode: 'oauth-personal',
+        authMode,
         autoCreatedAccount: true,
         message: m.quickAddErrorTitle,
         error: msg,
@@ -1528,9 +1532,12 @@ function registerIpcHandlers(): void {
     };
   });
 
-  ipcMain.handle('account:quickAdd', async (_evt, options?: { restartAfterLogin?: boolean }) => {
-    void startQuickAddAccount(options);
-  });
+  ipcMain.handle(
+    'account:quickAdd',
+    async (_evt, options?: { restartAfterLogin?: boolean; authMode?: AuthMode }) => {
+      void startQuickAddAccount(options);
+    },
+  );
 
   ipcMain.handle('account:delete', (_evt, id: string, removeProfileDir?: boolean) => {
     const target = store.getAccount(id);

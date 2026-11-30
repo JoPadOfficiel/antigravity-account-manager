@@ -40,14 +40,14 @@ const zhMessages = {
     dismissNotice: '关闭提示',
     sectionTitle: (count: number) => `环境变量隔离账号槽位 (${count})`,
     sectionSubtitle:
-      '点击「一键添加账号」直接跳转浏览器完成 agy acp 登录；切换账号时退出并重启 Antigravity，默认保留全部共享的历史会话与项目，无需重新登录。',
-    quickAddBtn: '一键添加账号（浏览器认证）',
+      '点击「一键添加账号」默认启动 agy acp --login 授权认证（可在设置中调整方式）；切换账号时退出并重启 Antigravity，默认保留全部共享的历史会话与项目，无需重新登录。',
+    quickAddBtn: '一键添加账号（ACP 认证）',
     customSlotBtn: '自定义槽位...',
     emptyTitle: '开始配置你的多账号免重登环境',
     emptyDescPrefix: '点击下方「一键添加账号」即可自动创建独立隔离环境（',
-    emptyDescMiddle: '）并直接拉起浏览器完成 ',
-    emptyDescSuffix: ' 认证；也可将当前系统已登录环境纳管为第 1 个槽位。',
-    emptyQuickAddBtn: '一键添加账号（直接跳转浏览器认证）',
+    emptyDescMiddle: '）并默认通过 ',
+    emptyDescSuffix: ' 启动认证（可复制链接至对应浏览器登录）；也可将当前系统已登录环境纳管为第 1 个槽位。',
+    emptyQuickAddBtn: '一键添加账号（agy acp --login）',
     emptySystemSlotBtn: '纳管系统默认环境为槽位 1',
   },
   header: {
@@ -248,7 +248,7 @@ const zhMessages = {
     colDetail: '详情',
   },
   workflow: {
-    titleQuickAdd: '一键添加账号（ACP 浏览器认证）',
+    titleQuickAdd: '一键添加账号（ACP 认证）',
     titleLogin: 'ACP 隔离环境登录',
     titleSwitch: '切换账号并重启 Antigravity',
     step1: '1. 准备隔离环境',
@@ -288,7 +288,7 @@ const zhMessages = {
     appStopped: 'Antigravity 未运行',
     switchAccount: '切换账号',
     noAccounts: '暂无账号槽位，请先添加',
-    addAccount: '添加账号（浏览器 ACP 认证）',
+    addAccount: '添加账号（ACP 认证）',
     refreshing: '正在刷新状态...',
     refresh: '刷新状态',
     updating: '正在检查或更新版本...',
@@ -357,13 +357,13 @@ const zhMessages = {
     loginErrorTitle: 'ACP 登录过程中出现错误',
     quickAddFailedTitle: '一键添加账号失败',
     quickAddPreparing: (nickname: string) =>
-      `已自动创建隔离槽位「${nickname}」，正在初始化独立环境并拉起浏览器...`,
+      `已自动创建隔离槽位「${nickname}」，正在初始化独立环境并启动 agy acp 认证...`,
     quickAddSuccessRestarted: (nickname: string, emailHint: string | undefined, hookWarning: string) =>
       `「${nickname}」${emailHint ? ` (${emailHint})` : ''} 已完成 ACP 登录并重启 Antigravity（后续切换免重登）${hookWarning}`,
     quickAddSuccessEmail: (email: string, nickname: string) =>
       `已自动识别邮箱 ${email} 并保存至「${nickname}」独立隔离环境`,
     quickAddSuccessGeneric: (nickname: string) =>
-      `「${nickname}」已完成浏览器 ACP 登录并保存至独立隔离环境`,
+      `「${nickname}」已完成 ACP 登录并保存至独立隔离环境`,
     quickAddCancelled: '已取消本次一键添加账号',
     quickAddErrorTitle: '一键添加账号未完成',
     switchFailedTitle: '切换失败',
@@ -413,14 +413,14 @@ const enMessages: AppMessages = {
     dismissNotice: 'Dismiss',
     sectionTitle: (count: number) => `Environment-Isolated Account Slots (${count})`,
     sectionSubtitle:
-      'Click "Add Account" to authenticate via agy acp in your browser; switching restarts Antigravity with shared conversations & projects intact and zero re-login.',
-    quickAddBtn: 'Add Account (Browser Auth)',
+      'Click "Add Account" to authenticate via agy acp --login by default (configurable in Settings); switching restarts Antigravity with shared conversations & projects intact and zero re-login.',
+    quickAddBtn: 'Add Account (ACP Auth)',
     customSlotBtn: 'Custom Slot...',
     emptyTitle: 'Set up your zero-relogin multi-account workspace',
     emptyDescPrefix: 'Click "Add Account" below to create an isolated environment (',
-    emptyDescMiddle: ') and launch browser ',
-    emptyDescSuffix: ' authentication; or adopt your current system login as Slot #1.',
-    emptyQuickAddBtn: 'Add Account (Browser Auth)',
+    emptyDescMiddle: ') and start ',
+    emptyDescSuffix: ' authentication (with copyable URL for any browser profile); or adopt your current system login as Slot #1.',
+    emptyQuickAddBtn: 'Add Account (agy acp --login)',
     emptySystemSlotBtn: 'Adopt System Login as Slot #1',
   },
   header: {
@@ -625,7 +625,7 @@ const enMessages: AppMessages = {
     colDetail: 'Detail',
   },
   workflow: {
-    titleQuickAdd: 'Add Account (ACP Browser Auth)',
+    titleQuickAdd: 'Add Account (ACP Auth)',
     titleLogin: 'ACP Isolated Login',
     titleSwitch: 'Switch & Restart Antigravity',
     step1: '1. Prepare Env',
@@ -665,7 +665,7 @@ const enMessages: AppMessages = {
     appStopped: 'Antigravity Stopped',
     switchAccount: 'Switch Account',
     noAccounts: 'No slots yet — add one first',
-    addAccount: 'Add Account (Browser ACP Auth)',
+    addAccount: 'Add Account (ACP Auth)',
     refreshing: 'Refreshing...',
     refresh: 'Refresh Status',
     updating: 'Checking or updating...',
@@ -734,13 +734,13 @@ const enMessages: AppMessages = {
     loginErrorTitle: 'Error during ACP login',
     quickAddFailedTitle: 'Failed to Add Account',
     quickAddPreparing: (nickname: string) =>
-      `Created isolated slot "${nickname}"; initializing sandbox and opening browser...`,
+      `Created isolated slot "${nickname}"; initializing sandbox and starting agy acp auth...`,
     quickAddSuccessRestarted: (nickname: string, emailHint: string | undefined, hookWarning: string) =>
       `"${nickname}"${emailHint ? ` (${emailHint})` : ''} authenticated via ACP and restarted Antigravity${hookWarning}`,
     quickAddSuccessEmail: (email: string, nickname: string) =>
       `Detected email ${email} and saved to isolated slot "${nickname}"`,
     quickAddSuccessGeneric: (nickname: string) =>
-      `Completed browser ACP login and saved to isolated slot "${nickname}"`,
+      `Completed ACP login and saved to isolated slot "${nickname}"`,
     quickAddCancelled: 'Quick account setup cancelled',
     quickAddErrorTitle: 'Account Setup Incomplete',
     switchFailedTitle: 'Switch Failed',

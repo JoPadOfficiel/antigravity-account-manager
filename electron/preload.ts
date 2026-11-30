@@ -3,6 +3,7 @@ import type {
   AccountSaveInput,
   AppSettings,
   AppStateSnapshot,
+  AuthMode,
   LoginStartInput,
   PostRestartHooksResult,
   SwitchStartInput,
@@ -13,7 +14,7 @@ export interface AccountManagerApi {
   refreshAll: () => Promise<AppStateSnapshot>;
   probeAccount: (accountId: string) => Promise<AppStateSnapshot>;
   saveAccount: (input: AccountSaveInput) => Promise<AppStateSnapshot & { savedAccountId?: string }>;
-  quickAddAccount: (options?: { restartAfterLogin?: boolean }) => Promise<void>;
+  quickAddAccount: (options?: { restartAfterLogin?: boolean; authMode?: AuthMode }) => Promise<void>;
   deleteAccount: (id: string, removeProfileDir?: boolean) => Promise<AppStateSnapshot>;
   startLogin: (input: LoginStartInput) => Promise<void>;
   startSwitchAndRestart: (input: SwitchStartInput) => Promise<void>;
