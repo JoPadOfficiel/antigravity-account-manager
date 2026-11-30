@@ -13,6 +13,8 @@
 
 专为 Google Antigravity 打造的**跨平台多账号免重登切换工具**（支持 **macOS Apple Silicon**、**Windows x64**、**Linux x64 / arm64**）。通过隔离每个账号的运行环境目录（macOS 含 `HOME` / `CFFIXED_USER_HOME` 与独立 Keychain，Windows 含独立 `USERPROFILE` / `APPDATA` / `LOCALAPPDATA`，Linux 含独立 `HOME` / `XDG_*`），配合官方 `agy acp` 认证流程，让你随时一键切换账号并重启 Antigravity，**无需反复登录**，同时无缝保留历史对话、项目与扩展插件。
 
+> **直接下载最新版本**：前往 [GitHub Releases 最新版本页面 (v1.1.0)](https://github.com/feiyuggg/antigravity-account-manager/releases/latest) 或查看下方 [全平台下载链接](#1-下载安装macos--windows--linux)。
+
 ---
 
 ## 界面预览
@@ -76,17 +78,16 @@ flowchart LR
 
 ### 1. 下载安装（macOS / Windows / Linux）
 
-前往 [Releases 页面](https://github.com/feiyuggg/antigravity-account-manager/releases) 下载对应平台安装包：
+前往 [GitHub Releases 最新版本 (v1.1.0)](https://github.com/feiyuggg/antigravity-account-manager/releases/latest)（或查看 [v1.1.0 发布页](https://github.com/feiyuggg/antigravity-account-manager/releases/tag/v1.1.0) / [全部历史版本](https://github.com/feiyuggg/antigravity-account-manager/releases)），也可以直接点击下方对应平台安装包链接下载：
 
-- **macOS (Apple Silicon `arm64`)**：
-  - `Antigravity-Account-Manager-1.1.0-macOS-arm64.dmg`（推荐，打开后拖入 `Applications`）
-  - 或 `Antigravity-Account-Manager-1.1.0-macOS-arm64.zip`
-- **Windows (`x64` 绿色便携包)**：
-  - `Antigravity-Account-Manager-1.1.0-Windows-x64.zip`（解压后双击 `Antigravity Account Manager.exe` 运行）
-- **Linux (`x64` / `arm64`)**：
-  - `Antigravity-Account-Manager-1.1.0-Linux-x64.tar.gz`（x86_64 桌面环境）
-  - `Antigravity-Account-Manager-1.1.0-Linux-arm64.tar.gz`（ARM64 桌面环境）
-  - 解压后直接运行 `./antigravity-account-manager`，可选运行 `./install-desktop.sh` 注册桌面菜单图标。
+| 平台与架构 | 下载链接 | 说明 |
+| :--- | :--- | :--- |
+| **macOS** (`arm64` Apple Silicon) | [Antigravity-Account-Manager-1.1.0-macOS-arm64.dmg](https://github.com/feiyuggg/antigravity-account-manager/releases/download/v1.1.0/Antigravity-Account-Manager-1.1.0-macOS-arm64.dmg) | 推荐，打开后拖入 `Applications` |
+| **macOS** (`arm64` Apple Silicon) | [Antigravity-Account-Manager-1.1.0-macOS-arm64.zip](https://github.com/feiyuggg/antigravity-account-manager/releases/download/v1.1.0/Antigravity-Account-Manager-1.1.0-macOS-arm64.zip) | 免挂载解压即用 |
+| **Windows** (`x64` 绿色便携包) | [Antigravity-Account-Manager-1.1.0-Windows-x64.zip](https://github.com/feiyuggg/antigravity-account-manager/releases/download/v1.1.0/Antigravity-Account-Manager-1.1.0-Windows-x64.zip) | 解压后双击 `Antigravity Account Manager.exe` 运行 |
+| **Linux** (`x64` / x86_64) | [Antigravity-Account-Manager-1.1.0-Linux-x64.tar.gz](https://github.com/feiyuggg/antigravity-account-manager/releases/download/v1.1.0/Antigravity-Account-Manager-1.1.0-Linux-x64.tar.gz) | 解压后运行 `./antigravity-account-manager`，可选 `./install-desktop.sh` 注册桌面菜单图标 |
+| **Linux** (`arm64`) | [Antigravity-Account-Manager-1.1.0-Linux-arm64.tar.gz](https://github.com/feiyuggg/antigravity-account-manager/releases/download/v1.1.0/Antigravity-Account-Manager-1.1.0-Linux-arm64.tar.gz) | 解压后运行 `./antigravity-account-manager`，可选 `./install-desktop.sh` 注册桌面菜单图标 |
+| **完整性校验** | [SHA256SUMS.txt](https://github.com/feiyuggg/antigravity-account-manager/releases/download/v1.1.0/SHA256SUMS.txt) | SHA-256 校验文件 |
 
 > **首次打开提示处理**：
 > - **macOS**：当前 Release 使用本地 ad-hoc 签名（未经 Apple 公证）。若拖入 `/Applications` 后首次打开提示「无法验证开发者」或「已损坏」，请在终端执行一次：
@@ -134,12 +135,19 @@ npm run build && env -u ELECTRON_RUN_AS_NODE ./node_modules/.bin/electron script
 
 # 5. 打包 macOS Apple Silicon Release (.app / .dmg / .zip / SHA256SUMS.txt)
 npm run release:macos
+
+# 6. 交叉打包 Windows x64 与 Linux x64 / arm64 Release（或全平台一键打包）
+npm run release:cross
+npm run release:all
 ```
 
 生成产物位于 `release/` 目录：
 - `Antigravity Account Manager.app`
 - `Antigravity-Account-Manager-<version>-macOS-arm64.dmg`
 - `Antigravity-Account-Manager-<version>-macOS-arm64.zip`
+- `Antigravity-Account-Manager-<version>-Windows-x64.zip`
+- `Antigravity-Account-Manager-<version>-Linux-x64.tar.gz`
+- `Antigravity-Account-Manager-<version>-Linux-arm64.tar.gz`
 - `SHA256SUMS.txt`
 
 ---
