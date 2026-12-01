@@ -17,7 +17,7 @@ function buildDemoSnapshot(overrides = {}) {
       note: '主账号（保留系统默认 HOME）',
       color: '#3b82f6',
       isolationMode: 'system',
-      preferredAuthMode: 'oauth-personal',
+      preferredAuthMode: 'terminal-login',
       createdAt: '2026-11-26T08:30:00.000Z',
       lastVerifiedAt: '2026-11-27T04:05:10.000Z',
       lastSwitchedAt: '2026-11-26T16:12:00.000Z',
@@ -29,7 +29,7 @@ function buildDemoSnapshot(overrides = {}) {
       note: '日常开发独立环境（已缓存 ACP 会话）',
       color: '#10b981',
       isolationMode: 'isolated',
-      preferredAuthMode: 'oauth-personal',
+      preferredAuthMode: 'terminal-login',
       createdAt: '2026-11-26T09:15:00.000Z',
       lastVerifiedAt: '2026-11-27T04:08:22.000Z',
       lastSwitchedAt: '2026-11-27T04:08:30.000Z',
@@ -51,7 +51,7 @@ function buildDemoSnapshot(overrides = {}) {
     agyPathOverride: '',
     antigravityAppPath: '/Applications/Antigravity.app',
     profilesRootDir: '/Users/developer/.antigravity-accounts/profiles',
-    defaultAuthMode: 'oauth-personal',
+    defaultAuthMode: 'terminal-login',
     extraLaunchArgs: '--remote-debugging-port=58321',
     postRestartCommand: '',
     postRestartCommands: [
@@ -230,7 +230,7 @@ function buildDemoSnapshot(overrides = {}) {
     },
     updateState: {
       phase: 'idle',
-      currentVersion: '1.2.3',
+      currentVersion: '1.2.4',
       releaseUrl: 'https://github.com/feiyuggg/antigravity-account-manager/releases',
       message: '',
     },
@@ -245,7 +245,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function captureFrame(win, filename) {
   await win.webContents.executeJavaScript(
-    'new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 80))))',
+    'new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 240))))',
   );
   await sleep(160);
   const image = await win.webContents.capturePage();
@@ -330,7 +330,7 @@ app.whenReady().then(async () => {
       kind: 'quick_add',
       phase: 'done',
       targetAccountId: '8f4a92c1-3b7e-4d12-9a50-6c18e2f09b34',
-      authMode: 'oauth-personal',
+      authMode: 'terminal-login',
       restartAfterLogin: false,
       autoCreatedAccount: true,
       detectedUrl: 'https://accounts.google.com/o/oauth2/v2/auth?client_id=agy-acp-demo',

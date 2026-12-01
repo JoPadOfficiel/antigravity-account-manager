@@ -107,7 +107,7 @@ export function AccountCard({
           </div>
         </div>
 
-        <div className="action-group">
+        <div className="account-badges">
           {isActive && (
             <span className="chip accent">
               <CheckCircle2 size={11} />

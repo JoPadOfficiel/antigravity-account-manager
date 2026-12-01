@@ -43,15 +43,29 @@ export default function App() {
 
   const browserLocale = typeof navigator !== 'undefined' ? navigator.language : 'en-US';
   const lang = state?.resolvedLanguage ?? detectLanguageFromLocale(browserLocale);
+  const platform =
+    (typeof window !== 'undefined' ? window.accountManager?.platform : undefined) ||
+    state?.runtimeInfo?.platform ||
+    '';
   const t = getMessages(lang);
 
   useEffect(() => {
     document.documentElement.lang = lang;
   }, [lang]);
 
+  useEffect(() => {
+    if (platform) {
+      document.documentElement.dataset.platform = platform;
+    }
+  }, [platform]);
+
   if (!state) {
     return (
-      <div className="app-shell" style={{ display: 'grid', placeItems: 'center' }}>
+      <div
+        className="app-shell"
+        data-platform={platform}
+        style={{ display: 'grid', placeItems: 'center' }}
+      >
         <div style={{ color: 'var(--text-muted)', fontSize: '14px' }}>
           {t.app.initializing}
         </div>
@@ -138,7 +152,7 @@ export default function App() {
   };
 
   return (
-    <div className="app-shell" data-platform={state.runtimeInfo?.platform ?? ''}>
+    <div className="app-shell" data-platform={platform}>
       <Header
         lang={lang}
         activeTab={activeTab}

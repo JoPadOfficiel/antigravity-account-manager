@@ -183,4 +183,33 @@ describe('ProfileStore', () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('migrates legacy oauth-personal defaultAuthMode to terminal-login once while preserving later user choice', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-mgr-migrate-auth-'));
+    const storeFile = path.join(dir, 'profiles.json');
+    try {
+      fs.writeFileSync(
+        storeFile,
+        JSON.stringify({
+          version: 1,
+          activeAccountId: null,
+          accounts: [],
+          settings: {
+            defaultAuthMode: 'oauth-personal',
+          },
+        }),
+        'utf8',
+      );
+      const migrated = new ProfileStore(storeFile);
+      expect(migrated.getSettings().defaultAuthMode).toBe('terminal-login');
+      expect(migrated.getState().migrations?.defaultTerminalLogin).toBe(true);
+
+      // User can still explicitly switch back to oauth-personal after migration
+      migrated.updateSettings({ defaultAuthMode: 'oauth-personal' });
+      const reloaded = new ProfileStore(storeFile);
+      expect(reloaded.getSettings().defaultAuthMode).toBe('oauth-personal');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

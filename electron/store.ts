@@ -11,6 +11,9 @@ export interface StoreData {
   activeAccountId: string | null;
   accounts: AccountProfile[];
   settings: AppSettings;
+  migrations?: {
+    defaultTerminalLogin?: boolean;
+  };
 }
 
 export const ACCOUNT_COLOR_PALETTE = [
@@ -72,6 +75,9 @@ function createDefaultStore(): StoreData {
     activeAccountId: null,
     accounts: [],
     settings: createDefaultSettings(),
+    migrations: {
+      defaultTerminalLogin: true,
+    },
   };
 }
 
@@ -86,14 +92,18 @@ export class ProfileStore {
 
   constructor(filePath: string) {
     this.filePath = filePath;
-    this.data = this.load();
+    const loaded = this.loadWithMigrationFlag();
+    this.data = loaded.data;
+    if (loaded.needsPersist) {
+      this.persist();
+    }
   }
 
-  private load(): StoreData {
+  private loadWithMigrationFlag(): { data: StoreData; needsPersist: boolean } {
     const defaults = createDefaultSettings();
     try {
       if (!fs.existsSync(this.filePath)) {
-        return createDefaultStore();
+        return { data: createDefaultStore(), needsPersist: false };
       }
       const raw = fs.readFileSync(this.filePath, 'utf8');
       const parsed = JSON.parse(raw) as Partial<StoreData>;
@@ -101,6 +111,21 @@ export class ProfileStore {
         ...defaults,
         ...(parsed.settings ?? {}),
       };
+      let needsPersist = false;
+      const migrations = {
+        ...(parsed.migrations ?? {}),
+      };
+
+      // One-time upgrade migration: switch legacy default 'oauth-personal' to 'terminal-login' (`agy acp --login`),
+      // while preserving any future manual override back to browser OAuth.
+      if (migrations.defaultTerminalLogin !== true) {
+        if (mergedSettings.defaultAuthMode === 'oauth-personal') {
+          mergedSettings.defaultAuthMode = 'terminal-login';
+        }
+        migrations.defaultTerminalLogin = true;
+        needsPersist = true;
+      }
+
       if (
         (!Array.isArray(mergedSettings.postRestartCommands) ||
           mergedSettings.postRestartCommands.length === 0) &&
@@ -115,19 +140,24 @@ export class ProfileStore {
             enabled: true,
           },
         ];
+        needsPersist = true;
       }
       if (!Array.isArray(mergedSettings.postRestartCommands)) {
         mergedSettings.postRestartCommands = [];
       }
       return {
-        version: 1,
-        activeAccountId:
-          typeof parsed.activeAccountId === 'string' ? parsed.activeAccountId : null,
-        accounts: Array.isArray(parsed.accounts) ? parsed.accounts : [],
-        settings: mergedSettings,
+        data: {
+          version: 1,
+          activeAccountId:
+            typeof parsed.activeAccountId === 'string' ? parsed.activeAccountId : null,
+          accounts: Array.isArray(parsed.accounts) ? parsed.accounts : [],
+          settings: mergedSettings,
+          migrations,
+        },
+        needsPersist,
       };
     } catch {
-      return createDefaultStore();
+      return { data: createDefaultStore(), needsPersist: false };
     }
   }
 
@@ -145,6 +175,7 @@ export class ProfileStore {
       activeAccountId: this.data.activeAccountId,
       accounts: this.data.accounts.map((a) => ({ ...a })),
       settings: { ...this.data.settings },
+      ...(this.data.migrations ? { migrations: { ...this.data.migrations } } : {}),
     };
   }
 

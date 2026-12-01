@@ -1587,13 +1587,20 @@ function createMainWindow(): void {
     ...(process.platform === 'darwin'
       ? {
           titleBarStyle: 'hiddenInset' as const,
-          trafficLightPosition: { x: 16, y: 16 },
+          trafficLightPosition: { x: 16, y: 18 },
+          ...(isSmokeTest
+            ? { backgroundColor: '#0b0f19' }
+            : {
+                vibrancy: 'under-window' as const,
+                visualEffectState: 'active' as const,
+                backgroundColor: '#00000000',
+              }),
         }
       : {
           autoHideMenuBar: true,
+          backgroundColor: '#0b0f19',
           ...(appIconPath ? { icon: appIconPath } : {}),
         }),
-    backgroundColor: '#0b0f19',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,

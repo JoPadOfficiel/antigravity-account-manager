@@ -29,6 +29,29 @@ interface SettingsViewProps {
   onOpenProfilesFolder: () => void;
 }
 
+interface ToggleSwitchProps {
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  label?: string;
+  title?: string;
+}
+
+function ToggleSwitch({ checked, onChange, label, title }: ToggleSwitchProps) {
+  return (
+    <label className="toggle-switch" title={title}>
+      <input
+        type="checkbox"
+        checked={checked}
+        onChange={(e) => onChange(e.target.checked)}
+      />
+      <span className="switch-track" aria-hidden="true">
+        <span className="switch-thumb" />
+      </span>
+      {label !== undefined && <span className="toggle-label">{label}</span>}
+    </label>
+  );
+}
+
 export function SettingsView({
   lang,
   systemLocale,
@@ -299,10 +322,9 @@ export function SettingsView({
                     flexWrap: 'wrap',
                   }}
                 >
-                  <input
-                    type="checkbox"
+                  <ToggleSwitch
                     checked={item.enabled}
-                    onChange={(e) => handleUpdateCommand(item.id, { enabled: e.target.checked })}
+                    onChange={(checked) => handleUpdateCommand(item.id, { enabled: checked })}
                     title={s.toggleHookTitle}
                   />
                   <input
@@ -372,18 +394,13 @@ export function SettingsView({
               {s.shareConvDescSuffix}
             </div>
           </div>
-          <label style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
-            <input
-              type="checkbox"
-              checked={settings.shareConversationsAndProjects}
-              onChange={(e) =>
-                void onUpdateSettings({ shareConversationsAndProjects: e.target.checked })
-              }
-            />
-            <span style={{ fontSize: '13px' }}>
-              {settings.shareConversationsAndProjects ? s.enabled : s.disabled}
-            </span>
-          </label>
+          <ToggleSwitch
+            checked={settings.shareConversationsAndProjects}
+            onChange={(checked) =>
+              void onUpdateSettings({ shareConversationsAndProjects: checked })
+            }
+            label={settings.shareConversationsAndProjects ? s.enabled : s.disabled}
+          />
         </div>
 
         <div className="card setting-row">
@@ -391,18 +408,13 @@ export function SettingsView({
             <div className="setting-title">{s.autoRestoreTitle}</div>
             <div className="setting-desc">{s.autoRestoreDesc}</div>
           </div>
-          <label style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
-            <input
-              type="checkbox"
-              checked={settings.autoRestoreActiveAccount}
-              onChange={(e) =>
-                void onUpdateSettings({ autoRestoreActiveAccount: e.target.checked })
-              }
-            />
-            <span style={{ fontSize: '13px' }}>
-              {settings.autoRestoreActiveAccount ? s.enabled : s.disabled}
-            </span>
-          </label>
+          <ToggleSwitch
+            checked={settings.autoRestoreActiveAccount}
+            onChange={(checked) =>
+              void onUpdateSettings({ autoRestoreActiveAccount: checked })
+            }
+            label={settings.autoRestoreActiveAccount ? s.enabled : s.disabled}
+          />
         </div>
 
         <div className="card setting-row">
@@ -416,18 +428,13 @@ export function SettingsView({
               {s.shareGlobalDescSuffix}
             </div>
           </div>
-          <label style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
-            <input
-              type="checkbox"
-              checked={settings.shareGlobalCustomizations}
-              onChange={(e) =>
-                void onUpdateSettings({ shareGlobalCustomizations: e.target.checked })
-              }
-            />
-            <span style={{ fontSize: '13px' }}>
-              {settings.shareGlobalCustomizations ? s.enabled : s.disabled}
-            </span>
-          </label>
+          <ToggleSwitch
+            checked={settings.shareGlobalCustomizations}
+            onChange={(checked) =>
+              void onUpdateSettings({ shareGlobalCustomizations: checked })
+            }
+            label={settings.shareGlobalCustomizations ? s.enabled : s.disabled}
+          />
         </div>
 
         <div className="card setting-row">
@@ -439,16 +446,11 @@ export function SettingsView({
               {s.shareShellDescSuffix}
             </div>
           </div>
-          <label style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
-            <input
-              type="checkbox"
-              checked={settings.symlinkShellConfig}
-              onChange={(e) => void onUpdateSettings({ symlinkShellConfig: e.target.checked })}
-            />
-            <span style={{ fontSize: '13px' }}>
-              {settings.symlinkShellConfig ? s.enabled : s.disabled}
-            </span>
-          </label>
+          <ToggleSwitch
+            checked={settings.symlinkShellConfig}
+            onChange={(checked) => void onUpdateSettings({ symlinkShellConfig: checked })}
+            label={settings.symlinkShellConfig ? s.enabled : s.disabled}
+          />
         </div>
 
         <div className="card setting-row">
@@ -456,16 +458,11 @@ export function SettingsView({
             <div className="setting-title">{s.showTrayTitle}</div>
             <div className="setting-desc">{s.showTrayDesc}</div>
           </div>
-          <label style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
-            <input
-              type="checkbox"
-              checked={settings.showTrayAccount}
-              onChange={(e) => void onUpdateSettings({ showTrayAccount: e.target.checked })}
-            />
-            <span style={{ fontSize: '13px' }}>
-              {settings.showTrayAccount ? s.enabled : s.disabled}
-            </span>
-          </label>
+          <ToggleSwitch
+            checked={settings.showTrayAccount}
+            onChange={(checked) => void onUpdateSettings({ showTrayAccount: checked })}
+            label={settings.showTrayAccount ? s.enabled : s.disabled}
+          />
         </div>
 
         <div className="card setting-row">

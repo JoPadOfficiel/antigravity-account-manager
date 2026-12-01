@@ -10,6 +10,7 @@ import type {
 } from '../shared/types';
 
 export interface AccountManagerApi {
+  platform: NodeJS.Platform;
   getState: () => Promise<AppStateSnapshot>;
   refreshAll: () => Promise<AppStateSnapshot>;
   probeAccount: (accountId: string) => Promise<AppStateSnapshot>;
@@ -35,6 +36,7 @@ export interface AccountManagerApi {
 }
 
 const api: AccountManagerApi = {
+  platform: process.platform,
   getState: () => ipcRenderer.invoke('state:get'),
   refreshAll: () => ipcRenderer.invoke('acp:refreshAll'),
   probeAccount: (accountId) => ipcRenderer.invoke('acp:probeAccount', accountId),
