@@ -1,4 +1,5 @@
 import { ArrowUpCircle, Loader2, RefreshCw, ScrollText, Settings, ShieldCheck, Users } from 'lucide-react';
+import appIconUrl from '../../docs/icon.png';
 import { getMessages } from '../../shared/i18n';
 import type {
   AntigravityAppStatus,
@@ -73,6 +74,7 @@ export function Header({
     <header className="titlebar">
       <div className="titlebar-left">
         <div className="brand">
+          <img src={appIconUrl} alt="" className="brand-icon" />
           <span>Antigravity Account Manager</span>
         </div>
         <span className="brand-badge" title={h.brandBadgeTitle}>

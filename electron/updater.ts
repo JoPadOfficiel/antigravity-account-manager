@@ -509,6 +509,8 @@ fi
 
 if /usr/bin/ditto "$NEW_APP" "$TARGET_APP"; then
   /usr/bin/xattr -cr "$TARGET_APP" 2>/dev/null || true
+  /usr/bin/touch "$TARGET_APP" "$TARGET_APP/Contents/Info.plist" 2>/dev/null || true
+  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$TARGET_APP" 2>/dev/null || true
   rm -rf "$BACKUP_APP"
   rm -rf "$TMP_DIR"
   /usr/bin/open -n "$TARGET_APP"

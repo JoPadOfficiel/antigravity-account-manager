@@ -98,68 +98,19 @@ let pendingBroadcastTimer: NodeJS.Timeout | null = null;
 let lastTraySignature: string | null = null;
 
 function createTrayTemplateIcon(): Electron.NativeImage {
-  const size = process.platform === 'darwin' ? 18 : 24;
-  const raw = Buffer.alloc(size * (1 + size * 4), 0);
-  const scale = size / 18;
   const isMac = process.platform === 'darwin';
 
-  const setPixel = (x: number, y: number, r: number, g: number, b: number, alpha: number) => {
-    if (x < 0 || x >= size || y < 0 || y >= size) return;
-    const rowOffset = y * (1 + size * 4);
-    const px = rowOffset + 1 + x * 4;
-    raw[px] = r;
-    raw[px + 1] = g;
-    raw[px + 2] = b;
-    raw[px + 3] = Math.max(raw[px + 3], Math.min(255, Math.round(alpha)));
-  };
-
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const gx = x / scale;
-      const gy = y / scale;
-      const dx = gx - 8.5;
-      const dy = gy - 8.5;
-      const dist = Math.sqrt(dx * dx + dy * dy);
-      if (!isMac && dist <= 7.8) {
-        setPixel(x, y, 22, 42, 74, dist <= 7.2 ? 255 : 180);
-      }
-      if (dist >= 5.5 && dist <= 7.2) {
-        if (isMac) setPixel(x, y, 0, 0, 0, 240);
-        else setPixel(x, y, 56, 189, 248, 245);
-      }
-    }
-  }
-  const drawScaled = (gx: number, gy: number) => {
-    const x0 = Math.floor(gx * scale);
-    const y0 = Math.floor(gy * scale);
-    const span = isMac ? 1 : Math.ceil(scale);
-    for (let dy = 0; dy < span; dy++) {
-      for (let dx = 0; dx < span; dx++) {
-        if (isMac) setPixel(x0 + dx, y0 + dy, 0, 0, 0, 255);
-        else setPixel(x0 + dx, y0 + dy, 241, 248, 255, 255);
-      }
-    }
-  };
-  for (let x = 5; x <= 12; x++) drawScaled(x, 6);
-  drawScaled(11, 5);
-  drawScaled(10, 4);
-  drawScaled(11, 7);
-  for (let x = 5; x <= 12; x++) drawScaled(x, 11);
-  drawScaled(6, 10);
-  drawScaled(7, 13);
-  drawScaled(6, 12);
-
   const crcTable = new Uint32Array(256);
-  for (let n = 0; n < 256; n++) {
+  for (let n = 0; n < 256; n += 1) {
     let c = n;
-    for (let k = 0; k < 8; k++) {
+    for (let k = 0; k < 8; k += 1) {
       c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
     }
     crcTable[n] = c >>> 0;
   }
   const crc32 = (buf: Buffer): number => {
     let c = 0xffffffff;
-    for (let i = 0; i < buf.length; i++) {
+    for (let i = 0; i < buf.length; i += 1) {
       c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
     }
     return (c ^ 0xffffffff) >>> 0;
@@ -173,24 +124,111 @@ function createTrayTemplateIcon(): Electron.NativeImage {
     return Buffer.concat([len, typeBuf, data, crcBuf]);
   };
 
-  const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(size, 0);
-  ihdr.writeUInt32BE(size, 4);
-  ihdr[8] = 8;
-  ihdr[9] = 6;
-  const idat = zlib.deflateSync(raw);
-  const png = Buffer.concat([
-    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
-    chunk('IHDR', ihdr),
-    chunk('IDAT', idat),
-    chunk('IEND', Buffer.alloc(0)),
-  ]);
+  const sdSegment = (px: number, py: number, ax: number, ay: number, bx: number, by: number) => {
+    const pax = px - ax;
+    const pay = py - ay;
+    const bax = bx - ax;
+    const bay = by - ay;
+    const denom = bax * bax + bay * bay || 1;
+    const h = Math.max(0, Math.min(1, (pax * bax + pay * bay) / denom));
+    return Math.hypot(pax - bax * h, pay - bay * h);
+  };
 
-  const img = nativeImage.createFromBuffer(png);
+  const sdEllipseRing = (px: number, py: number, a: number, b: number, angleRad: number, halfStroke: number) => {
+    const cos = Math.cos(angleRad);
+    const sin = Math.sin(angleRad);
+    const rx = px * cos + py * sin;
+    const ry = -px * sin + py * cos;
+    const k0 = Math.hypot(rx / a, ry / b);
+    const k1 = Math.hypot(rx / (a * a), ry / (b * b));
+    const d = k0 * (k0 - 1) / (k1 || 1e-6);
+    return Math.abs(d) - halfStroke;
+  };
+
+  const renderTrayPng = (size: number): Buffer => {
+    const raw = Buffer.alloc(size * (1 + size * 4), 0);
+    const half = size / 2;
+    const s = size / 36;
+
+    for (let y = 0; y < size; y += 1) {
+      const rowOffset = y * (1 + size * 4);
+      const py = (y - half + 0.5) / s;
+      for (let x = 0; x < size; x += 1) {
+        const px = (x - half + 0.5) / s;
+
+        // Tilted orbital ring + 2 account nodes + crisp center delta chevron
+        const ringDist = sdEllipseRing(px, py, 14.5, 6.2, -0.58, 1.35);
+        const dLeft = sdSegment(px, py, 0, -10.5, -7.2, 8.2) - 1.75;
+        const dRight = sdSegment(px, py, 0, -10.5, 7.2, 8.2) - 1.75;
+        const dCut = Math.min(dLeft, dRight);
+
+        const dot1 = Math.hypot(px - 10.6, py + 7.2) - 2.35;
+        const dot2 = Math.hypot(px + 10.6, py - 7.2) - 2.35;
+
+        const fgDist = Math.min(ringDist, dCut, dot1, dot2);
+        const fgAlpha = Math.max(0, Math.min(1, 0.65 - fgDist));
+
+        const pxOffset = rowOffset + 1 + x * 4;
+        if (isMac) {
+          if (fgAlpha > 0) {
+            raw[pxOffset] = 0;
+            raw[pxOffset + 1] = 0;
+            raw[pxOffset + 2] = 0;
+            raw[pxOffset + 3] = Math.round(fgAlpha * 245);
+          }
+        } else {
+          const bgDist = Math.hypot(px, py) - 16.2;
+          const bgAlpha = Math.max(0, Math.min(1, 0.7 - bgDist));
+          if (bgAlpha <= 0 && fgAlpha <= 0) continue;
+
+          let r = 15;
+          let g = 28;
+          let b = 56;
+          if (ringDist < 0.7) {
+            const ra = Math.max(0, Math.min(1, 0.65 - ringDist));
+            r = r * (1 - ra) + 96 * ra;
+            g = g * (1 - ra) + 195 * ra;
+            b = b * (1 - ra) + 250 * ra;
+          }
+          const coreDist = Math.min(dCut, dot1, dot2);
+          if (coreDist < 0.7) {
+            const ca = Math.max(0, Math.min(1, 0.65 - coreDist));
+            r = r * (1 - ca) + 240 * ca;
+            g = g * (1 - ca) + 248 * ca;
+            b = b * (1 - ca) + 255 * ca;
+          }
+          const finalAlpha = Math.max(bgAlpha, fgAlpha);
+          raw[pxOffset] = Math.round(r);
+          raw[pxOffset + 1] = Math.round(g);
+          raw[pxOffset + 2] = Math.round(b);
+          raw[pxOffset + 3] = Math.round(finalAlpha * 255);
+        }
+      }
+    }
+
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(size, 0);
+    ihdr.writeUInt32BE(size, 4);
+    ihdr[8] = 8;
+    ihdr[9] = 6;
+    const idat = zlib.deflateSync(raw);
+    return Buffer.concat([
+      Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+      chunk('IHDR', ihdr),
+      chunk('IDAT', idat),
+      chunk('IEND', Buffer.alloc(0)),
+    ]);
+  };
+
   if (isMac) {
+    const img = nativeImage.createEmpty();
+    img.addRepresentation({ scaleFactor: 1.0, width: 18, height: 18, buffer: renderTrayPng(18) });
+    img.addRepresentation({ scaleFactor: 2.0, width: 18, height: 18, buffer: renderTrayPng(36) });
     img.setTemplateImage(true);
+    return img;
   }
-  return img;
+
+  return nativeImage.createFromBuffer(renderTrayPng(32));
 }
 
 function recordAudit(entry: AuditEntry): void {
@@ -1521,11 +1559,23 @@ function showMainWindow(): void {
   }
 }
 
+function resolveAppIconPath(): string | null {
+  const candidates = [
+    path.join(__dirname, '../icon.png'),
+    path.join(__dirname, '../docs/icon.png'),
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
 function createMainWindow(): void {
   const isSmokeTest = process.env.ACP_MANAGER_SMOKE_TEST === '1';
 
-  const appIconPath = path.join(__dirname, '../icon.png');
-  const hasAppIcon = fs.existsSync(appIconPath);
+  const appIconPath = resolveAppIconPath();
 
   mainWindow = new BrowserWindow({
     width: 1100,
@@ -1541,7 +1591,7 @@ function createMainWindow(): void {
         }
       : {
           autoHideMenuBar: true,
-          ...(hasAppIcon ? { icon: appIconPath } : {}),
+          ...(appIconPath ? { icon: appIconPath } : {}),
         }),
     backgroundColor: '#0b0f19',
     webPreferences: {
@@ -1972,6 +2022,17 @@ app.whenReady().then(() => {
   applyThemeSetting(store.getSettings().theme);
 
   registerIpcHandlers();
+
+  if (process.platform === 'darwin' && process.env.ACP_MANAGER_SMOKE_TEST !== '1') {
+    const dockIconPath = resolveAppIconPath();
+    if (dockIconPath) {
+      try {
+        app.dock?.setIcon(nativeImage.createFromPath(dockIconPath));
+      } catch {
+        // ignore dock icon update errors
+      }
+    }
+  }
 
   if (process.env.ACP_MANAGER_SMOKE_TEST !== '1') {
     tray = new Tray(createTrayTemplateIcon());

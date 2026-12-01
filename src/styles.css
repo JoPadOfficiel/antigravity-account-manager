@@ -129,6 +129,13 @@ textarea {
   white-space: nowrap;
 }
 
+.brand-icon {
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  object-fit: contain;
+}
+
 .brand span {
   overflow: hidden;
   text-overflow: ellipsis;

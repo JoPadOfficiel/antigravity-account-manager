@@ -86,6 +86,7 @@ function configureAppBundle(icnsPath) {
   fs.mkdirSync(appResourcesDir, { recursive: true });
   run('/usr/bin/ditto', [path.join(ROOT_DIR, 'dist'), path.join(appResourcesDir, 'dist')]);
   run('/usr/bin/ditto', [path.join(ROOT_DIR, 'dist-electron'), path.join(appResourcesDir, 'dist-electron')]);
+  fs.writeFileSync(path.join(appResourcesDir, 'icon.png'), renderAppIconPng(256));
 
   const minimalPkg = {
     name: pkg.name,
@@ -231,6 +232,11 @@ function main() {
 
     console.log('4. Signing and verifying bundle...');
     codesignInsideOut(helperPaths);
+
+    // Refresh bundle mtimes so macOS LaunchServices/IconServices invalidates cached Finder & Dock icons.
+    const now = new Date();
+    fs.utimesSync(path.join(APP_BUNDLE_PATH, 'Contents', 'Info.plist'), now, now);
+    fs.utimesSync(APP_BUNDLE_PATH, now, now);
 
     console.log('5. Running standalone .app smoke test...');
     runStandaloneSmokeTest();
