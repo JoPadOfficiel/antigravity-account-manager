@@ -169,44 +169,393 @@ const CONVERSATION_SUMMARY_COLUMNS = [
   'group_id',
 ];
 
+const CONVERSATION_UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const CONVERSATION_FILE_UUID_RE =
+  /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.(?:db|pb|sqlite|jsonl)$/i;
+const PROTO_CLI_SOURCE_ENUM = 17;
+
 /**
- * Merge any unshared conversation summary rows from an isolated slot's `conversation_summaries.db`
- * back into `realAntigravityDir`, then symlink `conversation_summaries.db` and `agyhub_summaries_proto.pb`
- * so every account slot immediately sees the complete shared conversation history list.
+ * Scan canonical `conversations/` and `conversations_archive/` directories to build the set
+ * of lowercased conversation UUIDs whose trajectory files still exist on disk.
+ */
+function collectExistingConversationIds(realAntigravityDir: string): {
+  hasConversationsDir: boolean;
+  existingIds: Set<string>;
+} {
+  const conversationsDir = path.join(realAntigravityDir, 'conversations');
+  const archiveDir = path.join(realAntigravityDir, 'conversations_archive');
+  const existingIds = new Set<string>();
+
+  let hasConversationsDir = false;
+  try {
+    hasConversationsDir = fs.statSync(conversationsDir).isDirectory();
+  } catch {
+    hasConversationsDir = false;
+  }
+
+  if (!hasConversationsDir) {
+    return { hasConversationsDir: false, existingIds };
+  }
+
+  const scanDir = (dir: string, maxDepth: number) => {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (entry.isFile() || entry.isSymbolicLink()) {
+        const m = entry.name.match(CONVERSATION_FILE_UUID_RE);
+        if (m) {
+          existingIds.add(m[1].toLowerCase());
+        }
+      } else if (entry.isDirectory() && maxDepth > 0) {
+        scanDir(path.join(dir, entry.name), maxDepth - 1);
+      }
+    }
+  };
+
+  scanDir(conversationsDir, 0);
+  scanDir(archiveDir, 2);
+
+  return { hasConversationsDir, existingIds };
+}
+
+interface ParsedProtoField {
+  fieldNum: number;
+  wireType: number;
+  varint?: bigint;
+  buf?: Buffer;
+  raw: Buffer;
+}
+
+function readProtoVarint(buf: Buffer, offset: number, end: number): [bigint, number] | null {
+  let result = 0n;
+  let shift = 0n;
+  let pos = offset;
+  while (pos < end && shift < 70n) {
+    const b = buf[pos++];
+    result |= BigInt(b & 0x7f) << shift;
+    if ((b & 0x80) === 0) {
+      return [result, pos];
+    }
+    shift += 7n;
+  }
+  return null;
+}
+
+function parseProtoFields(buf: Buffer, start = 0, end = buf.length): ParsedProtoField[] | null {
+  const fields: ParsedProtoField[] = [];
+  let off = start;
+  while (off < end) {
+    const fieldStart = off;
+    const tagRes = readProtoVarint(buf, off, end);
+    if (!tagRes) return null;
+    const [tagBig, afterTag] = tagRes;
+    if (tagBig <= 0n || tagBig > 0xffffffffn) return null;
+    const tag = Number(tagBig);
+    const fieldNum = tag >>> 3;
+    const wireType = tag & 7;
+    if (fieldNum === 0) return null;
+    off = afterTag;
+
+    if (wireType === 0) {
+      const valRes = readProtoVarint(buf, off, end);
+      if (!valRes) return null;
+      const [varint, nextOff] = valRes;
+      off = nextOff;
+      fields.push({ fieldNum, wireType, varint, raw: buf.subarray(fieldStart, off) });
+    } else if (wireType === 1) {
+      if (off + 8 > end) return null;
+      off += 8;
+      fields.push({ fieldNum, wireType, raw: buf.subarray(fieldStart, off) });
+    } else if (wireType === 2) {
+      const lenRes = readProtoVarint(buf, off, end);
+      if (!lenRes) return null;
+      const [lenBig, payloadStart] = lenRes;
+      if (lenBig < 0n || lenBig > BigInt(end - payloadStart)) return null;
+      const payloadEnd = payloadStart + Number(lenBig);
+      off = payloadEnd;
+      fields.push({
+        fieldNum,
+        wireType,
+        buf: buf.subarray(payloadStart, payloadEnd),
+        raw: buf.subarray(fieldStart, off),
+      });
+    } else if (wireType === 5) {
+      if (off + 4 > end) return null;
+      off += 4;
+      fields.push({ fieldNum, wireType, raw: buf.subarray(fieldStart, off) });
+    } else {
+      return null;
+    }
+  }
+  return fields;
+}
+
+/**
+ * Losslessly remove stale deleted GUI conversation entries from Antigravity's
+ * `agyhub_summaries_proto.pb` protobuf cache while preserving active GUI conversations,
+ * headless CLI trajectories (`source == 17` / field 2 index), and unknown top-level fields.
+ * Fails safe by returning the original buffer untouched on any wire ambiguity.
+ */
+export function pruneDeletedConversationsFromSummaryProto(
+  buf: Buffer,
+  existingConversationIds: ReadonlySet<string>,
+): { buffer: Buffer; removedIds: string[] } {
+  if (buf.length === 0) {
+    return { buffer: buf, removedIds: [] };
+  }
+  const topFields = parseProtoFields(buf);
+  if (!topFields) {
+    return { buffer: buf, removedIds: [] };
+  }
+
+  const cliProtectedIds = new Set<string>();
+  for (const field of topFields) {
+    if (field.fieldNum !== 2 || field.wireType !== 2 || !field.buf) continue;
+    const sub = parseProtoFields(field.buf);
+    const keyBuf = sub?.find((f) => f.fieldNum === 1 && f.wireType === 2)?.buf;
+    const key = keyBuf?.toString('utf8').trim().toLowerCase();
+    if (key && CONVERSATION_UUID_RE.test(key)) {
+      cliProtectedIds.add(key);
+    }
+  }
+
+  const keptSlices: Buffer[] = [];
+  const removedIds: string[] = [];
+
+  for (const field of topFields) {
+    if (field.fieldNum !== 1 || field.wireType !== 2 || !field.buf) {
+      keptSlices.push(field.raw);
+      continue;
+    }
+
+    const entryFields = parseProtoFields(field.buf);
+    if (!entryFields) {
+      return { buffer: buf, removedIds: [] };
+    }
+
+    const keyBuf = entryFields.find((f) => f.fieldNum === 1 && f.wireType === 2)?.buf;
+    const valBuf = entryFields.find((f) => f.fieldNum === 2 && f.wireType === 2)?.buf;
+    const rawKey = keyBuf?.toString('utf8').trim() ?? '';
+    const lowerKey = rawKey.toLowerCase();
+
+    if (!CONVERSATION_UUID_RE.test(lowerKey) || existingConversationIds.has(lowerKey) || cliProtectedIds.has(lowerKey)) {
+      keptSlices.push(field.raw);
+      continue;
+    }
+
+    if (valBuf) {
+      const valFields = parseProtoFields(valBuf);
+      if (!valFields) {
+        keptSlices.push(field.raw);
+        continue;
+      }
+      const isCliSource = valFields.some(
+        (f) => f.fieldNum === 20 && f.wireType === 0 && f.varint === BigInt(PROTO_CLI_SOURCE_ENUM),
+      );
+      if (isCliSource) {
+        keptSlices.push(field.raw);
+        continue;
+      }
+    }
+
+    removedIds.push(lowerKey);
+  }
+
+  if (removedIds.length === 0) {
+    return { buffer: buf, removedIds: [] };
+  }
+
+  return { buffer: Buffer.concat(keptSlices), removedIds };
+}
+
+function pruneDeletedConversationsFromSummaryProtoFile(
+  realProtoPath: string,
+  realAntigravityDir: string,
+): void {
+  const protoStat = statRegularFile(realProtoPath);
+  if (!protoStat || protoStat.size === 0) return;
+
+  const { hasConversationsDir, existingIds } = collectExistingConversationIds(realAntigravityDir);
+  if (!hasConversationsDir) return;
+
+  try {
+    const raw = fs.readFileSync(realProtoPath);
+    const { buffer, removedIds } = pruneDeletedConversationsFromSummaryProto(raw, existingIds);
+    if (removedIds.length > 0) {
+      writeRegularBufferAtomic(realProtoPath, buffer, 0o600);
+    }
+  } catch {
+    // Non-fatal: keep existing cache untouched on read/write error
+  }
+}
+
+async function pruneDeletedConversationsFromSummaryDb(
+  realDbPath: string,
+  realAntigravityDir: string,
+): Promise<void> {
+  if (!fs.existsSync(realDbPath)) return;
+
+  const { hasConversationsDir, existingIds } = collectExistingConversationIds(realAntigravityDir);
+  if (!hasConversationsDir) return;
+
+  const sqliteBin = resolveSqlite3Binary();
+  if (!sqliteBin) return;
+
+  try {
+    const { stdout } = await execFileAsync(
+      sqliteBin,
+      [
+        '-batch',
+        '-noheader',
+        '-cmd',
+        '.mode list',
+        realDbPath,
+        [
+          'PRAGMA busy_timeout = 3000;',
+          "SELECT conversation_id FROM conversation_summaries WHERE source != 'CORTEX_TRAJECTORY_SOURCE_CLI';",
+        ].join('\n'),
+      ],
+      { env: buildBaseEnv(), timeout: 5000, windowsHide: true },
+    );
+
+    const staleIds: string[] = [];
+    for (const line of stdout.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!CONVERSATION_UUID_RE.test(trimmed)) continue;
+      if (!existingIds.has(trimmed.toLowerCase())) {
+        staleIds.push(trimmed);
+      }
+    }
+
+    if (staleIds.length === 0) return;
+
+    const { stdout: tablesOut } = await execFileAsync(
+      sqliteBin,
+      [
+        '-batch',
+        '-noheader',
+        '-cmd',
+        '.mode list',
+        realDbPath,
+        "PRAGMA busy_timeout = 3000; SELECT name FROM sqlite_master WHERE type='table';",
+      ],
+      { env: buildBaseEnv(), timeout: 5000, windowsHide: true },
+    );
+    const tables = new Set(
+      tablesOut
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter(Boolean),
+    );
+    const hasParents = tables.has('conversation_parents');
+    const hasFts = tables.has('conversations_fts');
+
+    const sqlStatements = ['PRAGMA busy_timeout = 3000;', 'BEGIN IMMEDIATE;'];
+    for (let i = 0; i < staleIds.length; i += 200) {
+      const chunkSql = staleIds
+        .slice(i, i + 200)
+        .map((id) => sqlQuoteString(id))
+        .join(', ');
+      sqlStatements.push(`DELETE FROM conversation_summaries WHERE conversation_id IN (${chunkSql});`);
+      if (hasParents) {
+        sqlStatements.push(
+          `DELETE FROM conversation_parents WHERE conversation_id IN (${chunkSql}) OR parent_id IN (${chunkSql});`,
+        );
+      }
+      if (hasFts) {
+        sqlStatements.push(`DELETE FROM conversations_fts WHERE conversation_id IN (${chunkSql});`);
+      }
+    }
+    sqlStatements.push('COMMIT;', 'PRAGMA wal_checkpoint(TRUNCATE);');
+
+    await execFileAsync(sqliteBin, [realDbPath, sqlStatements.join('\n')], {
+      env: buildBaseEnv(),
+      timeout: 10000,
+      windowsHide: true,
+    });
+  } catch {
+    // Ignore busy/schema errors so profile switching continues safely
+  }
+}
+
+/**
+ * Sync or pull conversation summary indexes (`conversation_summaries.db` and `agyhub_summaries_proto.pb`)
+ * between `realAntigravityDir` and `profileAntigravityDir`, pruning deleted GUI conversations
+ * whose trajectory files no longer exist on disk.
  */
 async function mergeAndLinkConversationSummaries(
   realAntigravityDir: string,
   profileAntigravityDir: string,
-  deferIfSlotInUse = false,
-  authoritativeFromSlot = false,
+  options: {
+    deferIfSlotInUse?: boolean;
+    direction?: 'bidirectional' | 'to-host' | 'to-slot';
+    authoritative?: boolean;
+    replaceKeys?: boolean;
+    skipPushToHost?: boolean;
+  } = {},
 ): Promise<void> {
+  const deferIfSlotInUse = Boolean(options.deferIfSlotInUse);
+  if (deferIfSlotInUse) return;
+
+  const direction = options.direction ?? 'bidirectional';
+  const authoritative = Boolean(options.authoritative);
+  const replaceKeys = Boolean(options.replaceKeys);
+  const skipPushToHost = Boolean(options.skipPushToHost);
+  const allowPushToHost = !skipPushToHost && !(direction === 'to-slot' && authoritative);
+
   const realDb = path.join(realAntigravityDir, 'conversation_summaries.db');
   const profileDb = path.join(profileAntigravityDir, 'conversation_summaries.db');
   const realProto = path.join(realAntigravityDir, 'agyhub_summaries_proto.pb');
   const profileProto = path.join(profileAntigravityDir, 'agyhub_summaries_proto.pb');
 
-  if (!deferIfSlotInUse) {
-    let profileDbStat: fs.Stats | null = null;
-    try {
-      profileDbStat = fs.lstatSync(profileDb);
-    } catch {
-      profileDbStat = null;
-    }
+  let profileDbStat: fs.Stats | null = null;
+  try {
+    profileDbStat = fs.lstatSync(profileDb);
+  } catch {
+    profileDbStat = null;
+  }
 
-    if (!fs.existsSync(realDb) && profileDbStat && profileDbStat.isFile()) {
-      fs.mkdirSync(realAntigravityDir, { recursive: true });
-      fs.copyFileSync(profileDb, realDb);
-      for (const sidecar of ['-wal', '-shm']) {
-        if (fs.existsSync(`${profileDb}${sidecar}`)) {
-          fs.copyFileSync(`${profileDb}${sidecar}`, `${realDb}${sidecar}`);
-        }
+  if (!fs.existsSync(realDb) && profileDbStat && !profileDbStat.isSymbolicLink() && profileDbStat.isFile() && !skipPushToHost) {
+    fs.mkdirSync(realAntigravityDir, { recursive: true });
+    fs.copyFileSync(profileDb, realDb);
+    for (const sidecar of ['-wal', '-shm']) {
+      if (fs.existsSync(`${profileDb}${sidecar}`)) {
+        fs.copyFileSync(`${profileDb}${sidecar}`, `${realDb}${sidecar}`);
       }
     }
+  }
 
-    if (fs.existsSync(realDb)) {
-      let mergedOrReadyToLink = true;
+  if (fs.existsSync(realDb)) {
+    let mergedOrReadyToLink = true;
+    const sqliteBin = resolveSqlite3Binary();
 
-      if (profileDbStat && !profileDbStat.isSymbolicLink() && profileDbStat.isFile()) {
+    if (profileDbStat && !profileDbStat.isSymbolicLink() && profileDbStat.isFile()) {
+      if (direction === 'to-host' && authoritative && replaceKeys) {
+        if (sqliteBin) {
+          try {
+            await execFileAsync(
+              sqliteBin,
+              [profileDb, 'PRAGMA busy_timeout=1500; PRAGMA wal_checkpoint(TRUNCATE);'],
+              { env: buildBaseEnv(), timeout: 5000, windowsHide: true },
+            );
+          } catch {
+            // Proceed even if checkpointing profileDb failed
+          }
+        }
+        try {
+          writeRegularBufferAtomic(realDb, fs.readFileSync(profileDb), 0o600);
+          for (const sidecar of ['-wal', '-shm']) {
+            fs.rmSync(`${realDb}${sidecar}`, { force: true });
+          }
+        } catch {
+          mergedOrReadyToLink = false;
+        }
+      } else if (allowPushToHost) {
         const colList = CONVERSATION_SUMMARY_COLUMNS.join(', ');
         const sql = [
           'PRAGMA busy_timeout = 3000;',
@@ -240,7 +589,6 @@ async function mergeAndLinkConversationSummaries(
           'PRAGMA wal_checkpoint(TRUNCATE);',
         ].join('\n');
 
-        const sqliteBin = resolveSqlite3Binary();
         if (sqliteBin) {
           try {
             await execFileAsync(sqliteBin, [realDb, sql], {
@@ -254,49 +602,66 @@ async function mergeAndLinkConversationSummaries(
         } else {
           mergedOrReadyToLink = false;
         }
-      } else if (profileDbStat && isSymlinkToTarget(profileDb, realDb)) {
-        const walStat = statRegularFile(`${profileDb}-wal`);
-        if (walStat && walStat.size > 0) {
-          const sqliteBin = resolveSqlite3Binary();
-          if (sqliteBin) {
-            try {
-              await execFileAsync(
-                sqliteBin,
-                [realDb, 'PRAGMA busy_timeout=1500; PRAGMA wal_checkpoint(TRUNCATE);'],
-                { env: buildBaseEnv(), timeout: 5000, windowsHide: true },
-              );
-            } catch {
-              // ignore busy checkpoint
-            }
+      }
+    } else if (profileDbStat && isSymlinkToTarget(profileDb, realDb)) {
+      const realWalStat = statRegularFile(`${realDb}-wal`);
+      const profileWalStat = statRegularFile(`${profileDb}-wal`);
+      if ((realWalStat && realWalStat.size > 0) || (profileWalStat && profileWalStat.size > 0)) {
+        if (sqliteBin) {
+          try {
+            await execFileAsync(
+              sqliteBin,
+              [realDb, 'PRAGMA busy_timeout=1500; PRAGMA wal_checkpoint(TRUNCATE);'],
+              { env: buildBaseEnv(), timeout: 5000, windowsHide: true },
+            );
+          } catch {
+            // ignore busy checkpoint
           }
         }
       }
+    }
 
-      if (mergedOrReadyToLink && !isSymlinkToTarget(profileDb, realDb)) {
-        for (const f of ['conversation_summaries.db', 'conversation_summaries.db-wal', 'conversation_summaries.db-shm']) {
-          fs.rmSync(path.join(profileAntigravityDir, f), { force: true });
-        }
-        createCrossPlatformSymlink(realDb, profileDb, 'file');
+    const canReplaceProfileDb = !skipPushToHost || !profileDbStat || profileDbStat.isSymbolicLink();
+    if (mergedOrReadyToLink && canReplaceProfileDb && !isSymlinkToTarget(profileDb, realDb)) {
+      for (const f of ['conversation_summaries.db', 'conversation_summaries.db-wal', 'conversation_summaries.db-shm']) {
+        fs.rmSync(path.join(profileAntigravityDir, f), { force: true });
       }
+      createCrossPlatformSymlink(realDb, profileDb, 'file');
     }
 
-    const profileProtoStat = statRegularFile(profileProto);
-    const realProtoStat = statRegularFile(realProto);
-    if (profileProtoStat && profileProtoStat.size > 0) {
-      if (
-        authoritativeFromSlot ||
-        !realProtoStat ||
-        profileProtoStat.mtimeMs > realProtoStat.mtimeMs
-      ) {
-        fs.mkdirSync(realAntigravityDir, { recursive: true });
-        writeRegularBufferAtomic(realProto, fs.readFileSync(profileProto), 0o600);
-      }
+    if (!skipPushToHost) {
+      await pruneDeletedConversationsFromSummaryDb(realDb, realAntigravityDir);
     }
+  }
 
-    if (fs.existsSync(realProto) && !isSymlinkToTarget(profileProto, realProto)) {
-      fs.rmSync(profileProto, { force: true });
-      createCrossPlatformSymlink(realProto, profileProto, 'file');
+  let profileProtoLstat: fs.Stats | null = null;
+  try {
+    profileProtoLstat = fs.lstatSync(profileProto);
+  } catch {
+    profileProtoLstat = null;
+  }
+
+  const profileProtoStat = statRegularFile(profileProto);
+  const realProtoStat = statRegularFile(realProto);
+  if (profileProtoStat && profileProtoStat.size > 0 && allowPushToHost) {
+    if (
+      (direction === 'to-host' && authoritative) ||
+      !realProtoStat ||
+      profileProtoStat.mtimeMs > realProtoStat.mtimeMs
+    ) {
+      fs.mkdirSync(realAntigravityDir, { recursive: true });
+      writeRegularBufferAtomic(realProto, fs.readFileSync(profileProto), 0o600);
     }
+  }
+
+  if (!skipPushToHost) {
+    pruneDeletedConversationsFromSummaryProtoFile(realProto, realAntigravityDir);
+  }
+
+  const canReplaceProfileProto = !skipPushToHost || !profileProtoLstat || profileProtoLstat.isSymbolicLink();
+  if (fs.existsSync(realProto) && canReplaceProfileProto && !isSymlinkToTarget(profileProto, realProto)) {
+    fs.rmSync(profileProto, { force: true });
+    createCrossPlatformSymlink(realProto, profileProto, 'file');
   }
 }
 
@@ -1009,6 +1374,73 @@ function isAppStorageLayoutKey(key: string): boolean {
   return key.startsWith('antigravity-multi-conversation-layout-');
 }
 
+const APP_STORAGE_LAYOUT_UUID_RE =
+  /^antigravity-multi-conversation-layout-v3-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+
+function extractLayoutConversationUuid(key: string): string | null {
+  const m = key.match(APP_STORAGE_LAYOUT_UUID_RE);
+  return m ? m[1].toLowerCase() : null;
+}
+
+function pruneDeletedConversationPanesJson(
+  rawVal: unknown,
+  existingIds: ReadonlySet<string>,
+): unknown {
+  if (typeof rawVal !== 'string' || !rawVal.includes('conversationPanes')) {
+    return rawVal;
+  }
+  try {
+    const parsed = JSON.parse(rawVal) as unknown;
+    if (!isPlainObject(parsed) || !isPlainObject(parsed.conversationPanes)) {
+      return rawVal;
+    }
+    const panes = parsed.conversationPanes as Record<string, unknown>;
+    let changed = false;
+    for (const key of Object.keys(panes)) {
+      if (CONVERSATION_UUID_RE.test(key) && !existingIds.has(key.toLowerCase())) {
+        delete panes[key];
+        changed = true;
+      }
+    }
+    return changed ? JSON.stringify(parsed) : rawVal;
+  } catch {
+    return rawVal;
+  }
+}
+
+function pruneDeletedKeysFromAppStorageFile(
+  appStoragePath: string,
+  existingIds: ReadonlySet<string>,
+): void {
+  const st = statRegularFile(appStoragePath);
+  if (!st || st.size === 0) return;
+  const obj = readJsonObjectRegular(appStoragePath);
+  if (!obj) return;
+
+  let changed = false;
+  const nextObj: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    const layoutUuid = extractLayoutConversationUuid(k);
+    if (layoutUuid && !existingIds.has(layoutUuid)) {
+      changed = true;
+      continue;
+    }
+    if (k === 'aux-pane-session' || k === 'aux-pane-v2-session') {
+      const pruned = pruneDeletedConversationPanesJson(v, existingIds);
+      if (pruned !== v) {
+        changed = true;
+      }
+      nextObj[k] = pruned;
+      continue;
+    }
+    nextObj[k] = v;
+  }
+
+  if (changed) {
+    writeJsonIfChanged(appStoragePath, nextObj, 0o600);
+  }
+}
+
 function isAppStorageConversationKey(key: string): boolean {
   return (
     key === 'projectsOrder' ||
@@ -1024,7 +1456,8 @@ function isAppStorageConversationKey(key: string): boolean {
 /**
  * Sync Antigravity Electron UI settings stored in `<AntigravityUserDataDir>/app_storage.json`
  * (shortcuts, keepComputerAwake, screenReaderMode, sidebar/pane widths, link target, theme surface,
- * onboarding dismissal, project order, etc.) while strictly isolating per-account login/ToS keys.
+ * onboarding dismissal, project order, etc.) while strictly isolating per-account login/ToS keys
+ * and pruning stale deleted conversation layout/pane entries.
  */
 function syncAppStorageJson(
   srcUserDataDir: string,
@@ -1034,6 +1467,7 @@ function syncAppStorageJson(
     replaceKeys: boolean;
     syncUiPrefs: boolean;
     syncConversationState: boolean;
+    existingConversationIds?: ReadonlySet<string>;
   },
 ): void {
   if (!options.syncUiPrefs && !options.syncConversationState) return;
@@ -1049,8 +1483,16 @@ function syncAppStorageJson(
   const srcObj = readJsonObjectRegular(srcPath);
   if (!srcObj) return;
 
+  const existingIds = options.syncConversationState ? options.existingConversationIds : undefined;
+  const isDeletedLayoutKey = (key: string): boolean => {
+    if (!existingIds) return false;
+    const layoutUuid = extractLayoutConversationUuid(key);
+    return Boolean(layoutUuid && !existingIds.has(layoutUuid));
+  };
+
   const isKeySyncable = (key: string): boolean => {
     if (isAppStorageKeyExcluded(key)) return false;
+    if (isDeletedLayoutKey(key)) return false;
     if (isAppStorageConversationKey(key)) return options.syncConversationState;
     return options.syncUiPrefs;
   };
@@ -1066,8 +1508,11 @@ function syncAppStorageJson(
   const nextDst: Record<string, unknown> = {};
 
   // First keep all destination keys that are excluded (per-account/sensitive), belong to an unsynced
-  // category, are additive conversation layouts, or should be preserved in overlay/non-authoritative mode.
+  // category, are still-active conversation layouts, or should be preserved in overlay/non-authoritative mode.
   for (const [k, v] of Object.entries(dstObj)) {
+    if (isDeletedLayoutKey(k)) {
+      continue;
+    }
     if (
       !isKeySyncable(k) ||
       isAppStorageLayoutKey(k) ||
@@ -1080,6 +1525,14 @@ function syncAppStorageJson(
   for (const [k, v] of syncableSrcEntries) {
     if (shouldOverwriteValues || !(k in nextDst)) {
       nextDst[k] = v;
+    }
+  }
+
+  if (existingIds) {
+    for (const paneKey of ['aux-pane-session', 'aux-pane-v2-session']) {
+      if (paneKey in nextDst) {
+        nextDst[paneKey] = pruneDeletedConversationPanesJson(nextDst[paneKey], existingIds);
+      }
     }
   }
 
@@ -1565,11 +2018,16 @@ export async function syncProfileConfigToHost(
       markConfigSynced(profileHome);
     }
 
+    const convState = shareConvos ? collectExistingConversationIds(realAntigravityDir) : null;
+    const existingConversationIds =
+      convState?.hasConversationsDir ? convState.existingIds : undefined;
+
     syncAppStorageJson(profileUserDataDir, realUserDataDir, {
       authoritative,
       replaceKeys,
       syncUiPrefs: shareGlobal,
       syncConversationState: shareConvos,
+      existingConversationIds,
     });
 
     if (shareConvos) {
@@ -1616,12 +2074,12 @@ export async function syncProfileConfigToHost(
 
       mergeAndSyncPrismUsageRollupCache(realConfigDir, profileConfigDir, false);
 
-      await mergeAndLinkConversationSummaries(
-        realAntigravityDir,
-        profileAntigravityDir,
-        false,
+      await mergeAndLinkConversationSummaries(realAntigravityDir, profileAntigravityDir, {
+        deferIfSlotInUse: false,
+        direction: 'to-host',
         authoritative,
-      );
+        replaceKeys,
+      });
     }
 
     options.onAudit?.({
@@ -1649,6 +2107,31 @@ export async function syncProfileConfigToHost(
 }
 
 /**
+ * Prune stale deleted GUI conversation caches directly on the canonical host store
+ * (useful when exiting or restarting a system-mode Antigravity profile).
+ */
+export async function pruneHostDeletedConversationCaches(options?: {
+  realHome?: string;
+  platform?: NodeJS.Platform;
+  shareConversationsAndProjects?: boolean;
+}): Promise<void> {
+  if (options?.shareConversationsAndProjects === false) return;
+  const platform = options?.platform ?? process.platform;
+  const realHome = canonicalizeDir(options?.realHome ?? os.homedir());
+  const realAntigravityDir = path.join(realHome, '.gemini', 'antigravity');
+  const { hasConversationsDir, existingIds } = collectExistingConversationIds(realAntigravityDir);
+  if (!hasConversationsDir) return;
+
+  const realDb = path.join(realAntigravityDir, 'conversation_summaries.db');
+  const realProto = path.join(realAntigravityDir, 'agyhub_summaries_proto.pb');
+  const realUserDataDir = resolveAntigravityUserDataDir(realHome, platform);
+
+  await pruneDeletedConversationsFromSummaryDb(realDb, realAntigravityDir);
+  pruneDeletedConversationsFromSummaryProtoFile(realProto, realAntigravityDir);
+  pruneDeletedKeysFromAppStorageFile(path.join(realUserDataDir, 'app_storage.json'), existingIds);
+}
+
+/**
  * Prepare an isolated profile directory on disk:
  * - Creates `.config`, `.cache`, `Library/Keychains`, `Library/Preferences`, `Library/Application Support`
  * - Initializes an isolated `login.keychain-db` strictly under isolated `HOME` + `CFFIXED_USER_HOME`
@@ -1665,6 +2148,7 @@ export async function ensureIsolatedProfileReady(
     symlinkShellConfig: boolean;
     isProfileInUse?: boolean;
     configSyncMode?: ProfileConfigSyncMode;
+    skipPushSummariesToHost?: boolean;
     platform?: NodeJS.Platform;
     onAudit?: AuditSink;
   },
@@ -1801,15 +2285,6 @@ export async function ensureIsolatedProfileReady(
       unlinkSharedDirIfSymlink(path.join(profileHome, '.antigravity', 'extensions'));
     }
 
-    if (!isProfileInUse && (options.shareGlobalCustomizations || shareConvos)) {
-      syncAppStorageJson(realUserDataDir, profileUserDataDir, {
-        authoritative: isPullFromHost,
-        replaceKeys: isPullFromHost,
-        syncUiPrefs: options.shareGlobalCustomizations,
-        syncConversationState: shareConvos,
-      });
-    }
-
     if (shareConvos) {
       linkSharedDirWithMerge(
         path.join(realConfigDir, 'projects'),
@@ -1844,11 +2319,13 @@ export async function ensureIsolatedProfileReady(
 
       mergeAndSyncPrismUsageRollupCache(realConfigDir, geminiConfigDir, isProfileInUse);
 
-      await mergeAndLinkConversationSummaries(
-        realAntigravityDir,
-        antigravityDataDir,
-        isProfileInUse,
-      );
+      await mergeAndLinkConversationSummaries(realAntigravityDir, antigravityDataDir, {
+        deferIfSlotInUse: isProfileInUse,
+        direction: isPullFromHost ? 'to-slot' : 'bidirectional',
+        authoritative: isPullFromHost,
+        replaceKeys: isPullFromHost,
+        skipPushToHost: Boolean(options.skipPushSummariesToHost),
+      });
     } else {
       unlinkSharedDirIfSymlink(path.join(geminiConfigDir, 'projects'));
       unlinkIfSymlink(path.join(geminiConfigDir, 'mcp_config.json'));
@@ -1863,6 +2340,17 @@ export async function ensureIsolatedProfileReady(
       }
       unlinkIfSymlink(path.join(antigravityDataDir, 'conversation_summaries.db'));
       unlinkIfSymlink(path.join(antigravityDataDir, 'agyhub_summaries_proto.pb'));
+    }
+
+    if (!isProfileInUse && (options.shareGlobalCustomizations || shareConvos)) {
+      const convState = shareConvos ? collectExistingConversationIds(realAntigravityDir) : null;
+      syncAppStorageJson(realUserDataDir, profileUserDataDir, {
+        authoritative: isPullFromHost,
+        replaceKeys: isPullFromHost,
+        syncUiPrefs: options.shareGlobalCustomizations,
+        syncConversationState: shareConvos,
+        existingConversationIds: convState?.hasConversationsDir ? convState.existingIds : undefined,
+      });
     }
 
     if (platform === 'darwin' && process.platform === 'darwin') {

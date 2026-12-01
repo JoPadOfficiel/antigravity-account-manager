@@ -10,6 +10,8 @@ import {
   cleanupStaleProfileTrash,
   ensureIsolatedProfileReady,
   mergeAntigravityStatePbtxt,
+  pruneDeletedConversationsFromSummaryProto,
+  pruneHostDeletedConversationCaches,
   removeIsolatedProfileDir,
   stageAndRemoveIsolatedProfileDirAsync,
   syncProfileConfigToHost,
@@ -1143,6 +1145,315 @@ describe('Environment isolation & keychain separation', () => {
 
       await cleanupStaleProfileTrash(profilesRoot);
       expect(fs.existsSync(staleDir)).toBe(false);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  }, 20000);
+
+  it('losslessly prunes deleted GUI conversations from agyhub_summaries_proto.pb while keeping active and CLI entries', () => {
+    const encodeVarint = (n: number): Buffer => {
+      const bytes: number[] = [];
+      let v = n >>> 0;
+      while (v >= 0x80) {
+        bytes.push((v & 0x7f) | 0x80);
+        v >>>= 7;
+      }
+      bytes.push(v);
+      return Buffer.from(bytes);
+    };
+    const encodeBytesField = (fieldNum: number, payload: Buffer | string): Buffer => {
+      const buf = typeof payload === 'string' ? Buffer.from(payload, 'utf8') : payload;
+      return Buffer.concat([encodeVarint((fieldNum << 3) | 2), encodeVarint(buf.length), buf]);
+    };
+    const encodeVarintField = (fieldNum: number, value: number): Buffer =>
+      Buffer.concat([encodeVarint((fieldNum << 3) | 0), encodeVarint(value)]);
+    const encodeMapEntry = (id: string, summaryFields: Buffer[]): Buffer => {
+      const valBuf = Buffer.concat(summaryFields);
+      const entryBuf = Buffer.concat([encodeBytesField(1, id), encodeBytesField(2, valBuf)]);
+      return encodeBytesField(1, entryBuf);
+    };
+
+    const activeId = '11111111-1111-4111-8111-111111111111';
+    const deletedGuiId = '22222222-2222-4222-8222-222222222222';
+    const cliSourceId = '33333333-3333-4333-8333-333333333333';
+    const cliField2Id = '44444444-4444-4444-8444-444444444444';
+
+    const field2CliIndex = encodeBytesField(
+      2,
+      Buffer.concat([encodeBytesField(1, cliField2Id), encodeVarintField(2, 1795748620)]),
+    );
+    const unknownField = encodeBytesField(7, 'preserve-me');
+
+    const rawProto = Buffer.concat([
+      encodeMapEntry(activeId, [encodeBytesField(1, 'Active Conversation')]),
+      encodeMapEntry(deletedGuiId, [encodeBytesField(1, 'Deleted Conversation')]),
+      encodeMapEntry(cliSourceId, [encodeVarintField(20, 17)]),
+      encodeMapEntry(cliField2Id, [encodeBytesField(4, 'cli-step-uuid')]),
+      field2CliIndex,
+      unknownField,
+    ]);
+
+    const pruned = pruneDeletedConversationsFromSummaryProto(rawProto, new Set([activeId]));
+    expect(pruned.removedIds).toEqual([deletedGuiId]);
+    expect(pruned.buffer.includes(activeId)).toBe(true);
+    expect(pruned.buffer.includes(deletedGuiId)).toBe(false);
+    expect(pruned.buffer.includes(cliSourceId)).toBe(true);
+    expect(pruned.buffer.includes(cliField2Id)).toBe(true);
+    expect(pruned.buffer.includes('preserve-me')).toBe(true);
+
+    // Non-protobuf fixtures must fail-safe and remain untouched
+    const textFixture = Buffer.from('proto-v1', 'utf8');
+    const safeRes = pruneDeletedConversationsFromSummaryProto(textFixture, new Set([activeId]));
+    expect(safeRes.removedIds).toEqual([]);
+    expect(safeRes.buffer.equals(textFixture)).toBe(true);
+  });
+
+  it('prevents deleted conversations from resurrecting across probes and account switches', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-del-convo-'));
+    const fakeRealHome = path.join(tmpRoot, 'real-home');
+    const profilesRoot = path.join(tmpRoot, 'profiles');
+    const platform = process.platform;
+
+    const encodeVarint = (n: number): Buffer => {
+      const bytes: number[] = [];
+      let v = n >>> 0;
+      while (v >= 0x80) {
+        bytes.push((v & 0x7f) | 0x80);
+        v >>>= 7;
+      }
+      bytes.push(v);
+      return Buffer.from(bytes);
+    };
+    const encodeBytesField = (fieldNum: number, payload: Buffer | string): Buffer => {
+      const buf = typeof payload === 'string' ? Buffer.from(payload, 'utf8') : payload;
+      return Buffer.concat([encodeVarint((fieldNum << 3) | 2), encodeVarint(buf.length), buf]);
+    };
+    const encodeVarintField = (fieldNum: number, value: number): Buffer =>
+      Buffer.concat([encodeVarint((fieldNum << 3) | 0), encodeVarint(value)]);
+    const encodeMapEntry = (id: string, summaryFields: Buffer[]): Buffer =>
+      encodeBytesField(
+        1,
+        Buffer.concat([encodeBytesField(1, id), encodeBytesField(2, Buffer.concat(summaryFields))]),
+      );
+
+    try {
+      const realAntigravityDir = path.join(fakeRealHome, '.gemini', 'antigravity');
+      const realConvosDir = path.join(realAntigravityDir, 'conversations');
+      const realUserDataDir = resolveAntigravityUserDataDir(fakeRealHome, platform);
+      fs.mkdirSync(realConvosDir, { recursive: true });
+      fs.mkdirSync(path.join(fakeRealHome, '.gemini', 'config'), { recursive: true });
+      fs.mkdirSync(realUserDataDir, { recursive: true });
+
+      const activeId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+      const deletedId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+      const cliId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+
+      // Only activeId exists as a physical conversation trajectory file
+      fs.writeFileSync(path.join(realConvosDir, `${activeId}.db`), 'active-db', 'utf8');
+
+      const protoBeforeDelete = Buffer.concat([
+        encodeMapEntry(activeId, [encodeBytesField(1, 'Active Chat')]),
+        encodeMapEntry(deletedId, [encodeBytesField(1, 'Deleted Chat')]),
+        encodeMapEntry(cliId, [encodeVarintField(20, 17)]),
+      ]);
+      const protoAfterDeleteInSlotA = Buffer.concat([
+        encodeMapEntry(activeId, [encodeBytesField(1, 'Active Chat')]),
+        encodeMapEntry(cliId, [encodeVarintField(20, 17)]),
+      ]);
+
+      // Host still has stale deletedId in proto and app_storage
+      fs.writeFileSync(path.join(realAntigravityDir, 'agyhub_summaries_proto.pb'), protoBeforeDelete);
+      fs.writeFileSync(
+        path.join(realUserDataDir, 'app_storage.json'),
+        JSON.stringify({
+          sendMessageShortcut: 'enter',
+          [`antigravity-multi-conversation-layout-v3-${activeId}`]: '{"focusedPaneId":"p1"}',
+          [`antigravity-multi-conversation-layout-v3-${deletedId}`]: '{"focusedPaneId":"p2"}',
+          'aux-pane-session': JSON.stringify({
+            conversationPanes: {
+              [activeId]: { tabs: [] },
+              [deletedId]: { tabs: [] },
+            },
+          }),
+        }),
+        'utf8',
+      );
+
+      const hasSqlite3 = process.platform === 'darwin' && fs.existsSync('/usr/bin/sqlite3');
+      const realDbPath = path.join(realAntigravityDir, 'conversation_summaries.db');
+      const schemaSql = `
+        CREATE TABLE conversation_summaries (
+          conversation_id TEXT PRIMARY KEY,
+          title TEXT NOT NULL DEFAULT "",
+          preview TEXT NOT NULL DEFAULT "",
+          step_count INTEGER NOT NULL DEFAULT 0,
+          last_modified_time DATETIME NOT NULL,
+          workspace_uris TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT "",
+          source TEXT NOT NULL DEFAULT "",
+          project_id TEXT NOT NULL DEFAULT "",
+          agent_name TEXT NOT NULL DEFAULT "",
+          parent_conversation_id TEXT NOT NULL DEFAULT "",
+          nesting_depth INTEGER NOT NULL DEFAULT 0,
+          battle_id TEXT NOT NULL DEFAULT "",
+          winning_conversation_id TEXT NOT NULL DEFAULT "",
+          not_fully_idle NUMERIC NOT NULL DEFAULT false,
+          killed NUMERIC NOT NULL DEFAULT false,
+          last_user_input_time DATETIME NOT NULL,
+          last_user_input_step_index INTEGER NOT NULL DEFAULT -1,
+          app_data_dir TEXT NOT NULL DEFAULT "",
+          raw_summary BLOB,
+          group_id TEXT NOT NULL DEFAULT ""
+        );
+        CREATE TABLE conversation_parents (
+          conversation_id TEXT PRIMARY KEY,
+          parent_id TEXT NOT NULL
+        ) WITHOUT ROWID;
+      `;
+      if (hasSqlite3) {
+        execFileSync('/usr/bin/sqlite3', [
+          realDbPath,
+          `${schemaSql}
+          INSERT INTO conversation_summaries (conversation_id, title, step_count, last_modified_time, workspace_uris, source, last_user_input_time, app_data_dir)
+          VALUES ('${activeId}', 'Active Chat', 5, '2026-12-01T10:00:00Z', '[]', '', '2026-12-01T10:00:00Z', 'antigravity'),
+                 ('${deletedId}', 'Deleted Chat', 9, '2026-12-01T11:00:00Z', '[]', '', '2026-12-01T11:00:00Z', 'antigravity'),
+                 ('${cliId}', '', 0, '0001-01-01 00:00:00+00:00', '[]', 'CORTEX_TRAJECTORY_SOURCE_CLI', '0001-01-01 00:00:00+00:00', 'antigravity');`,
+        ]);
+      }
+
+      const slotA = { id: 'slot-a', nickname: 'Slot A', isolationMode: 'isolated' as const };
+      const slotB = { id: 'slot-b', nickname: 'Slot B', isolationMode: 'isolated' as const };
+
+      const builtA = await ensureIsolatedProfileReady(slotA, {
+        profilesRootDir: profilesRoot,
+        realHome: fakeRealHome,
+        shareConversationsAndProjects: true,
+        shareGlobalCustomizations: true,
+        symlinkShellConfig: false,
+        platform,
+      });
+      const builtB = await ensureIsolatedProfileReady(slotB, {
+        profilesRootDir: profilesRoot,
+        realHome: fakeRealHome,
+        shareConversationsAndProjects: true,
+        shareGlobalCustomizations: true,
+        symlinkShellConfig: false,
+        platform,
+      });
+
+      // Slot A deletes deletedId cleanly (atomic rewrite breaks proto symlink)
+      const slotAProto = path.join(builtA.profileHome, '.gemini', 'antigravity', 'agyhub_summaries_proto.pb');
+      fs.unlinkSync(slotAProto);
+      fs.writeFileSync(slotAProto, protoAfterDeleteInSlotA);
+      const slotAUserDataDir = resolveAntigravityUserDataDir(builtA.profileHome, platform);
+      fs.writeFileSync(
+        path.join(slotAUserDataDir, 'app_storage.json'),
+        JSON.stringify({
+          sendMessageShortcut: 'enter',
+          [`antigravity-multi-conversation-layout-v3-${activeId}`]: '{"focusedPaneId":"p1"}',
+          'aux-pane-session': JSON.stringify({ conversationPanes: { [activeId]: { tabs: [] } } }),
+        }),
+        'utf8',
+      );
+
+      // Meanwhile Slot B has a NEWER stale regular proto & stale DB & deleted layout key
+      const slotBProto = path.join(builtB.profileHome, '.gemini', 'antigravity', 'agyhub_summaries_proto.pb');
+      fs.unlinkSync(slotBProto);
+      fs.writeFileSync(slotBProto, protoBeforeDelete);
+      const slotBDb = path.join(builtB.profileHome, '.gemini', 'antigravity', 'conversation_summaries.db');
+      if (hasSqlite3) {
+        fs.unlinkSync(slotBDb);
+        execFileSync('/usr/bin/sqlite3', [
+          slotBDb,
+          `${schemaSql}
+          INSERT INTO conversation_summaries (conversation_id, title, step_count, last_modified_time, workspace_uris, source, last_user_input_time, app_data_dir)
+          VALUES ('${activeId}', 'Active Chat', 5, '2026-12-01T10:00:00Z', '[]', '', '2026-12-01T10:00:00Z', 'antigravity'),
+                 ('${deletedId}', 'Deleted Chat', 9, '2026-12-01T12:00:00Z', '[]', '', '2026-12-01T12:00:00Z', 'antigravity'),
+                 ('${cliId}', '', 0, '0001-01-01 00:00:00+00:00', '[]', 'CORTEX_TRAJECTORY_SOURCE_CLI', '0001-01-01 00:00:00+00:00', 'antigravity');`,
+        ]);
+      }
+      const future = new Date(Date.now() + 30_000);
+      fs.utimesSync(slotBProto, future, future);
+      const slotBUserDataDir = resolveAntigravityUserDataDir(builtB.profileHome, platform);
+      fs.writeFileSync(
+        path.join(slotBUserDataDir, 'app_storage.json'),
+        JSON.stringify({
+          sendMessageShortcut: 'enter',
+          [`antigravity-multi-conversation-layout-v3-${deletedId}`]: '{"focusedPaneId":"p2"}',
+          'aux-pane-session': JSON.stringify({ conversationPanes: { [deletedId]: { tabs: [] } } }),
+        }),
+        'utf8',
+      );
+
+      // 1) Pre-quit probe on Slot B (skipPushSummariesToHost: true) must NOT taint Slot B's un-symlinked state onto host
+      await ensureIsolatedProfileReady(slotB, {
+        profilesRootDir: profilesRoot,
+        realHome: fakeRealHome,
+        shareConversationsAndProjects: true,
+        shareGlobalCustomizations: true,
+        symlinkShellConfig: false,
+        skipPushSummariesToHost: true,
+        platform,
+      });
+
+      // 2) Switch flow: Flush Slot A -> host authoritatively, then pull-from-host -> Slot B
+      await syncProfileConfigToHost(builtA.profileHome, {
+        realHome: fakeRealHome,
+        shareConversationsAndProjects: true,
+        shareGlobalCustomizations: true,
+        authoritative: true,
+        platform,
+      });
+      await ensureIsolatedProfileReady(slotB, {
+        profilesRootDir: profilesRoot,
+        realHome: fakeRealHome,
+        shareConversationsAndProjects: true,
+        shareGlobalCustomizations: true,
+        symlinkShellConfig: false,
+        isProfileInUse: false,
+        configSyncMode: 'pull-from-host',
+        platform,
+      });
+
+      // Assert host & Slot B both point to clean caches free of deletedId
+      const hostProtoBuf = fs.readFileSync(path.join(realAntigravityDir, 'agyhub_summaries_proto.pb'));
+      expect(hostProtoBuf.includes(activeId)).toBe(true);
+      expect(hostProtoBuf.includes(cliId)).toBe(true);
+      expect(hostProtoBuf.includes(deletedId)).toBe(false);
+      expect(fs.lstatSync(slotBProto).isSymbolicLink()).toBe(true);
+
+      if (hasSqlite3) {
+        const dbIds = execFileSync(
+          '/usr/bin/sqlite3',
+          ['-batch', '-noheader', '-cmd', '.mode list', realDbPath, 'SELECT conversation_id FROM conversation_summaries ORDER BY conversation_id;'],
+          { encoding: 'utf8' },
+        )
+          .trim()
+          .split(/\r?\n/);
+        expect(dbIds).toEqual([activeId, cliId]);
+        expect(fs.lstatSync(slotBDb).isSymbolicLink()).toBe(true);
+      }
+
+      const hostAppStorage = JSON.parse(
+        fs.readFileSync(path.join(realUserDataDir, 'app_storage.json'), 'utf8'),
+      );
+      const slotBAppStorage = JSON.parse(
+        fs.readFileSync(path.join(slotBUserDataDir, 'app_storage.json'), 'utf8'),
+      );
+      for (const st of [hostAppStorage, slotBAppStorage]) {
+        expect(st[`antigravity-multi-conversation-layout-v3-${deletedId}`]).toBeUndefined();
+        expect(st[`antigravity-multi-conversation-layout-v3-${activeId}`]).toBeTruthy();
+        const auxPanes = JSON.parse(st['aux-pane-session']).conversationPanes;
+        expect(auxPanes[deletedId]).toBeUndefined();
+        expect(auxPanes[activeId]).toBeDefined();
+      }
+
+      // 3) Host-level pruning helper also cleans orphaned GUI rows if system mode deleted a file
+      fs.writeFileSync(path.join(realAntigravityDir, 'agyhub_summaries_proto.pb'), protoBeforeDelete);
+      await pruneHostDeletedConversationCaches({ realHome: fakeRealHome, platform });
+      const prunedHostProto = fs.readFileSync(path.join(realAntigravityDir, 'agyhub_summaries_proto.pb'));
+      expect(prunedHostProto.includes(deletedId)).toBe(false);
+      expect(prunedHostProto.includes(activeId)).toBe(true);
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }

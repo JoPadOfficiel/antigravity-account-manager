@@ -57,6 +57,7 @@ import {
   cleanupStaleProfileTrash,
   ensureIsolatedProfileReady,
   getProfileHomeDir,
+  pruneHostDeletedConversationCaches,
   stageAndRemoveIsolatedProfileDirAsync,
   syncProfileConfigToHost,
 } from './envIsolation';
@@ -576,6 +577,7 @@ async function probeAccountInternal(
           shareGlobalCustomizations: settings.shareGlobalCustomizations,
           symlinkShellConfig: settings.symlinkShellConfig,
           isProfileInUse: isAccountCurrentlyRunning(account, settings.profilesRootDir),
+          skipPushSummariesToHost: true,
           onAudit: recordAudit,
         })
       : buildProfileEnv(account, { profilesRootDir: settings.profilesRootDir }));
@@ -869,7 +871,7 @@ async function restartAntigravityForAccount(
         await syncProfileConfigToHost(targetHome, {
           shareConversationsAndProjects: settings.shareConversationsAndProjects,
           shareGlobalCustomizations: settings.shareGlobalCustomizations,
-          authoritative: false,
+          authoritative: true,
           onAudit: recordAudit,
         });
       }
@@ -884,6 +886,11 @@ async function restartAntigravityForAccount(
           onAudit: recordAudit,
         });
       }
+      if (!sourceProfileHome || sourceProfileHome === os.homedir() || target.isolationMode === 'system') {
+        await pruneHostDeletedConversationCaches({
+          shareConversationsAndProjects: settings.shareConversationsAndProjects,
+        });
+      }
     }
   } catch {
     // Error details are already captured in the audit log; continue restarting the app.
@@ -896,7 +903,7 @@ async function restartAntigravityForAccount(
       shareGlobalCustomizations: settings.shareGlobalCustomizations,
       symlinkShellConfig: settings.symlinkShellConfig,
       isProfileInUse: false,
-      configSyncMode: options?.preserveTargetConfig ? 'sync-default' : 'pull-from-host',
+      configSyncMode: 'pull-from-host',
       onAudit: recordAudit,
     });
   }
@@ -984,6 +991,7 @@ async function startLoginFlow(input: LoginStartInput): Promise<void> {
       shareGlobalCustomizations: settings.shareGlobalCustomizations,
       symlinkShellConfig: settings.symlinkShellConfig,
       isProfileInUse: isAccountCurrentlyRunning(target, settings.profilesRootDir),
+      skipPushSummariesToHost: true,
       onAudit: recordAudit,
     });
 
@@ -1264,6 +1272,7 @@ async function startSwitchAndRestart(
       shareGlobalCustomizations: settings.shareGlobalCustomizations,
       symlinkShellConfig: settings.symlinkShellConfig,
       isProfileInUse: isAccountCurrentlyRunning(target, settings.profilesRootDir),
+      skipPushSummariesToHost: true,
       onAudit: recordAudit,
     });
 
