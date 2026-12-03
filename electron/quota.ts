@@ -4,7 +4,8 @@ import path from 'node:path';
 import type { QuotaEntry } from '../shared/types';
 
 const run = promisify(execFile);
-const ROW = /^(.+?)\s{2,}(Weekly|Five Hour) Limit Remaining\s+(\d{1,3})%(?:\s+(.+))?$/;
+const ROW = /^(.+?)(?:\t+| {2,})(Weekly|Five Hour) Limit Remaining\s+(\d{1,3})%(?:\s+(.+))?$/;
+const ISO_RESET = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
 const RESET = /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})(?::(\d{2}))? (CET|CEST|UTC|GMT|[+-]\d{2}:?\d{2})$/;
 const zoneOffset = new Map([
   ['CET', '+01:00'], ['CEST', '+02:00'], ['UTC', '+00:00'], ['GMT', '+00:00'],
@@ -22,6 +23,10 @@ export function isServiceRestriction(text: string): boolean {
 }
 
 function parseReset(label: string): string | undefined {
+  if (ISO_RESET.test(label)) {
+    const instant = Date.parse(label);
+    return Number.isNaN(instant) || instant === 0 ? undefined : new Date(instant).toISOString();
+  }
   const match = RESET.exec(label);
   if (!match) return undefined;
   const [, date, minutes, seconds, zone] = match;
@@ -34,7 +39,8 @@ export function parseQuotaReport(output: string): QuotaEntry[] {
   if (isServiceRestriction(output)) throw new QuotaReadError('restricted');
   const lines = output.replace(/\x1B\[[0-?]*[ -/]*[@-~]/g, '').trim().split(/\r?\n/);
   const start = lines.findIndex((line) => line.trim() === 'Quota:');
-  if (start < 0) throw new QuotaReadError('unavailable');
+  // The headless CLI can emit TSV rows without the human-readable heading.
+  // Require the entire report body to consist of recognized quota rows.
   const entries: QuotaEntry[] = [];
   const seen = new Set<string>();
   for (const raw of lines.slice(start + 1)) {
@@ -43,6 +49,8 @@ export function parseQuotaReport(output: string): QuotaEntry[] {
     const match = ROW.exec(line);
     if (!match) throw new QuotaReadError('unavailable');
     const [, group, interval, percent, resetLabel] = match;
+    const hasReset = resetLabel && resetLabel !== 'N/A' &&
+      !(ISO_RESET.test(resetLabel) && Date.parse(resetLabel) === 0);
     const window = interval === 'Weekly' ? 'weekly' : 'five-hour';
     const remainingPercent = Number(percent);
     const key = `${group}\n${window}`;
@@ -54,7 +62,7 @@ export function parseQuotaReport(output: string): QuotaEntry[] {
       group,
       window,
       remainingPercent,
-      ...(resetLabel && resetLabel !== 'N/A' ? { resetLabel, resetAt: parseReset(resetLabel) } : {}),
+      ...(hasReset ? { resetLabel, resetAt: parseReset(resetLabel) } : {}),
     });
   }
   if (entries.length === 0) throw new QuotaReadError('unavailable');

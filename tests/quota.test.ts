@@ -22,6 +22,19 @@ describe('official CLI quota report', () => {
     expect(entries.at(-1)).toMatchObject({ group: 'Claude and GPT models', window: 'five-hour', remainingPercent: 99 });
   });
 
+  it('parses the headless TSV response without a heading and skips the no-reset sentinel', () => {
+    const headless = [
+      'Gemini Models\tWeekly Limit Remaining\t70%\t2026-12-08T12:46:04Z',
+      'Gemini Models\tFive Hour Limit Remaining\t100%\t2026-12-04T01:51:48Z',
+      'Claude and GPT models\tWeekly Limit Remaining\t100%\t2026-12-08T12:47:10Z',
+      'Claude and GPT models\tFive Hour Limit Remaining\t100%\t1970-01-01T00:00:00Z',
+    ].join('\n');
+    const entries = parseQuotaReport(headless);
+    expect(entries).toHaveLength(4);
+    expect(entries[0]).toMatchObject({ remainingPercent: 70, resetAt: '2026-12-08T12:46:04.000Z' });
+    expect(entries.at(-1)).toEqual({ group: 'Claude and GPT models', window: 'five-hour', remainingPercent: 100 });
+  });
+
   it('keeps an unknown timezone as a display label and handles absent resets', () => {
     const body = 'Quota:\nCustom Models  Weekly Limit Remaining  0%  2026-12-08 13:46 XYZ\nCustom Models  Five Hour Limit Remaining  100%  N/A';
     expect(parseQuotaReport(body)).toEqual([
