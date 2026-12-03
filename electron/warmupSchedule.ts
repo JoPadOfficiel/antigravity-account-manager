@@ -1,11 +1,13 @@
 import type { QuotaEntry } from '../shared/quotaEntry';
-import type { WarmupScheduleMode } from '../shared/types';
+import type { WarmupScheduleSettings } from '../shared/types';
 
-const MISSING_DATE_RECHECK_MS = 60 * 60_000;
+const WINDOWS = ['five-hour', 'weekly'] as const;
+const RECHECK_MS = 60 * 60_000;
+const AFTER_RESET_MS = 60_000;
 const MAX_LATE_MS = 10 * 60_000;
 
 interface AccountTimer {
-  dueAt?: number;
+  due: number[];
   readAt: number;
   identity: string;
 }
@@ -21,28 +23,26 @@ export class WarmupSchedule {
   action(accountId: string, identity: string, now: number): 'read' | 'warmup' | undefined {
     const timer = this.timers.get(accountId);
     if (!timer || timer.identity !== identity) return 'read';
-    if (timer.dueAt !== undefined) {
-      if (now < timer.dueAt) return undefined;
-      if (now - timer.dueAt <= MAX_LATE_MS) return 'warmup';
-      // A stale timer after sleep is refreshed rather than replayed.
-      return 'read';
-    }
-    return now >= timer.readAt ? 'read' : undefined;
+    if (timer.due.some((at) => at <= now && now - at <= MAX_LATE_MS)) return 'warmup';
+    // An expired timer after sleep is refreshed rather than replayed.
+    if (timer.due.some((at) => at <= now) || now >= timer.readAt) return 'read';
+    return undefined;
   }
 
-  observe(accountId: string, identity: string, entries: readonly QuotaEntry[], mode: Exclude<WarmupScheduleMode, 'off'>, now: number): void {
-    const due = entries
-      .filter((entry) => entry.window === mode && entry.resetAt)
-      .map((entry) => Date.parse(entry.resetAt ?? ''))
-      .filter((timestamp) => timestamp > now);
-    this.timers.set(accountId, {
-      dueAt: due.length ? Math.min(...due) : undefined,
-      readAt: now + MISSING_DATE_RECHECK_MS,
-      identity,
+  observe(accountId: string, identity: string, entries: readonly QuotaEntry[], settings: WarmupScheduleSettings, now: number): void {
+    const enabled = WINDOWS.filter((window) => settings[window]);
+    const due = enabled.flatMap((window) => {
+      const times = entries.filter((entry) => entry.window === window)
+        .map((entry) => Date.parse(entry.resetAt ?? '')).filter((timestamp) => timestamp > now);
+      return times.length ? [Math.min(...times) + AFTER_RESET_MS] : [];
     });
+    this.timers.set(accountId, { due, readAt: due.length === enabled.length && due.length > 0 ? Infinity : now + RECHECK_MS, identity });
   }
 
   defer(accountId: string, identity: string, now: number): void {
-    this.timers.set(accountId, { readAt: now + MISSING_DATE_RECHECK_MS, identity });
+    const previous = this.timers.get(accountId);
+    // Preserve the other window if it has not fired. Simultaneous resets are consumed once.
+    const due = previous?.identity === identity ? previous.due.filter((at) => at > now) : [];
+    this.timers.set(accountId, { due, readAt: now + RECHECK_MS, identity });
   }
 }

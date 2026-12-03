@@ -147,7 +147,7 @@ flowchart LR
 3. **Add New Accounts**: Click **One-Click Add Account (Browser Auth)** in the top bar. The app initializes a fresh isolated environment, launches `agy acp` browser OAuth, and auto-detects the signed-in email.
 4. **Switch Anytime**: Click **Switch & Restart Antigravity** on any slot card (or select a slot from the tray menu). Antigravity gracefully restarts into that slot's isolated environment without requiring re-login.
 
-**Model quotas.** Click **Refresh quotas** on a connected card or **Refresh all quotas** on the Accounts page. The manager runs `agy -p '/usage'` with that profile's environment and displays the percentage remaining and reset time for each reported quota window. The optional interval in Settings is off by default. Bulk and scheduled reads skip confirmed service restrictions. A failed read retains the last valid report. Free, Pro and Ultra are labels set on the profile because the CLI report does not include the plan. A quota countdown shows Google's reset time.
+**Model quotas.** Click **Refresh quotas** on a connected card or **Refresh all quotas** on the Accounts page. The manager runs `agy -p '/usage'` with that profile's environment and displays the percentage remaining and reset time for each reported quota window. The optional interval in Settings is off by default. Bulk and scheduled reads skip confirmed service restrictions. A failed read retains the last valid report. Free, Pro and Ultra are labels set on the profile because the CLI report does not include the plan. A quota countdown shows Google's reset time. The menu bar offers separate actions to refresh connection status, refresh quota reports, and warm up connected accounts. A disabled account stays in the account list for later re-enabling, is absent from the switch menu, and is excluded from account probes, quota refreshes and warm-ups. Disabling a slot also cancels the manager's in-flight checks for the slot.
 
 
 ### CDP Plugin Integration
@@ -166,7 +166,7 @@ In **Isolation & Settings**:
 
 ### Model warm-up
 
-**Warm up.** Use the button next to **Re-auth** to send one short test turn to the selected account's current model, or use the bulk button for connected profiles. The optional schedule runs the same check at the next published 5-hour or weekly reset, while the manager is open. It is off by default. This check uses quota. The app cancels tool permission requests and stops a batch on failure. Warm-up does not refresh or reset a quota window.
+**Warm up.** Use the button next to **Re-auth** to send one short test turn to the selected account's current model, or use the bulk button for connected profiles. Settings can schedule the check one minute after the reported 5-hour reset, weekly reset, or both, while the manager is open. It is off by default. This check uses quota. The app cancels tool permission requests and stops a batch on failure. Warm-up does not refresh or reset a quota window.
 
 ## Compliance & Security
 

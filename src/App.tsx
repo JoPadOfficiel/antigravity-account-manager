@@ -20,7 +20,7 @@ import { WorkflowModal } from './components/WorkflowModal';
 import { getQuotaMessages, quotaRefreshIntervals } from './quotaMessages';
 import { getQuotaSortOptions, sortAccounts } from './quotaSort';
 
-const accountFilters = ['all', 'free', 'pro', 'ultra', 'abnormal', 'restricted'] as const;
+const accountFilters = ['all', 'free', 'pro', 'ultra', 'abnormal', 'restricted', 'disabled'] as const;
 type AccountFilter = typeof accountFilters[number];
 
 import { getWarmupMessages } from './warmupMessages';
@@ -121,7 +121,7 @@ export default function App() {
   const quotaRefreshBusy = Boolean(quotaRequest || state.isRefreshingQuotas);
   const quotaRefreshDisabled = !quotaRefreshAvailable || quotaRefreshBusy || isBusy;
   const refreshingAllQuotas = quotaRequest ? quotaRequest.accountId === undefined : state.isRefreshingQuotas;
-  const filterLabels = { ...q.plans, all: q.allAccounts, abnormal: q.abnormal, restricted: q.restricted };
+  const filterLabels = { ...q.plans, all: q.allAccounts, abnormal: q.abnormal, restricted: q.restricted, disabled: w.accountDisabled };
   const quotaSortOptions = getQuotaSortOptions(state.accounts, quotaStatuses, lang);
   const quotaSortOption = quotaSortOptions.find((option) => option.key === accountSort);
   const matchesFilter = (account: AccountProfile, filter: AccountFilter) => {
@@ -129,6 +129,7 @@ export default function App() {
     if (filter === 'all') return true;
     if (filter === 'abnormal') return error === 'restricted' || error === 'unavailable';
     if (filter === 'restricted') return error === 'restricted';
+    if (filter === 'disabled') return account.disabled === true;
     return account.plan === filter;
   };
   const filterCounts = Object.fromEntries(accountFilters.map((filter) => [
@@ -360,7 +361,7 @@ export default function App() {
                   <Plus size={14} />
                   {t.app.customSlotBtn}
                 </button>
-            {state.accounts.some((account) => state.sessionStatuses[account.id]?.authenticated && state.warmupStatuses[account.id]?.state !== 'restricted') && (
+            {state.accounts.some((account) => !account.disabled && state.sessionStatuses[account.id]?.authenticated && state.warmupStatuses[account.id]?.state !== 'restricted') && (
                 <button type="button" className="btn btn-sm" title={w.hint} disabled={isBusy || state.isWarmingUp}
                   onClick={() => void window.accountManager.warmUp().then(setState).catch(() => undefined)}>
                   <Zap size={14} aria-hidden="true" />{state.isWarmingUp ? w.running : w.all}
@@ -491,9 +492,9 @@ export default function App() {
                       status: quotaStatuses[account.id],
                       now: quotaNow,
                       refreshMinutes: quotaRefreshMinutes,
-                      isAuthenticated: state.sessionStatuses[account.id]?.authenticated === true,
+                      isAuthenticated: !account.disabled && state.sessionStatuses[account.id]?.authenticated === true,
                       refreshing: quotaRequest?.accountId === account.id,
-                      refreshDisabled: quotaRefreshDisabled || deletingIds.has(account.id),
+                      refreshDisabled: account.disabled === true || quotaRefreshDisabled || deletingIds.has(account.id),
                       refreshFailed: quotaFailure?.accountId === account.id,
                       onRefresh: () => void handleRefreshQuotas(account.id),
                     }}
@@ -518,6 +519,7 @@ export default function App() {
                     onDelete={(acc) => void handleDeleteAccount(acc)}
                     warmup={state.warmupStatuses[account.id]}
                     warmupBusy={state.isWarmingUp}
+                    onSetDisabled={() => void window.accountManager.setAccountDisabled(account.id, !account.disabled).then(setState)}
                     onWarmup={() => void window.accountManager.warmUp(account.id).then(setState).catch(() => undefined)}
                   />
                 ))}

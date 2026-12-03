@@ -29,6 +29,7 @@ export interface AccountProfile {
   plan?: AccountPlan;
   createdAt: string;
   quotaRestricted?: boolean;
+  disabled?: boolean;
   lastVerifiedAt?: string;
   lastSwitchedAt?: string;
 }
@@ -66,7 +67,7 @@ export interface RuntimeInfo {
   error?: string;
 }
 
-export type WarmupScheduleMode = 'off' | 'five-hour' | 'weekly';
+export type WarmupScheduleSettings = Record<QuotaEntry['window'], boolean>;
 
 export interface WarmupStatus {
   state: 'running' | 'ready' | 'failed' | 'restricted';
@@ -133,7 +134,7 @@ export interface AppSettings {
   symlinkShellConfig: boolean;
   autoRestoreActiveAccount: boolean;
   showTrayAccount: boolean;
-  warmupSchedule: WarmupScheduleMode;
+  warmupSchedule: WarmupScheduleSettings;
   theme: 'system' | 'dark' | 'light';
   language: LanguageSetting;
 }

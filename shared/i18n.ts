@@ -281,6 +281,10 @@ const zhMessages = {
     cancelBtn: '取消操作',
   },
   tray: {
+    refreshQuotas: '刷新额度',
+    refreshingQuotas: '正在刷新额度…',
+    warmUpAll: '预热全部可用账号',
+    warmingUp: '正在预热…',
     unnamedAccount: '未命名账号',
     currentPrefix: (label: string) => `当前：${label}`,
     noActive: '当前：未激活账号',
@@ -444,7 +448,7 @@ const enMessages: AppMessages = {
     tabSettings: 'Settings',
     tabAudit: 'Audit Log',
     refreshing: 'Checking',
-    refresh: 'Refresh',
+    refresh: 'Refresh status',
     refreshTitle: 'Refresh agy acp session status for all slots and Antigravity runtime state',
     updateTitle: (version: string) =>
       `Current version v${version}. Click to check GitHub Releases and auto-update`,
@@ -660,6 +664,10 @@ const enMessages: AppMessages = {
     cancelBtn: 'Cancel',
   },
   tray: {
+    refreshQuotas: 'Refresh quotas',
+    refreshingQuotas: 'Refreshing quotas…',
+    warmUpAll: 'Warm up all accounts',
+    warmingUp: 'Warming up accounts…',
     unnamedAccount: 'Unnamed Account',
     currentPrefix: (label: string) => `Active: ${label}`,
     noActive: 'Active: None',

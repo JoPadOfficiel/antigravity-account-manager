@@ -7,6 +7,7 @@ import {
   KeyRound,
   Loader2,
   LogOut,
+  Ban,
   Power,
   Shield,
   Terminal,
@@ -45,6 +46,7 @@ interface AccountCardProps {
   warmup?: WarmupStatus;
   warmupBusy: boolean;
   onWarmup: () => void;
+  onSetDisabled: () => void;
 }
 
 function formatDateTime(iso: string | undefined, lang: ResolvedLanguage, neverLabel: string): string {
@@ -78,6 +80,7 @@ export function AccountCard({
   warmup,
   warmupBusy,
   onWarmup,
+  onSetDisabled,
 }: AccountCardProps) {
   const [envOpen, setEnvOpen] = useState(false);
   const c = getMessages(lang).card;
@@ -85,8 +88,8 @@ export function AccountCard({
   const disableModify = Boolean(isDeleting || (isWorkflowBusy ?? isBusy));
 
   const w = getWarmupMessages(lang);
-  const isAuthenticated = session?.authenticated === true;
-  const authLabel = !session
+  const isAuthenticated = !account.disabled && session?.authenticated === true;
+  const authLabel = account.disabled ? w.accountDisabled : !session
     ? c.statusUnknown
     : session.error
       ? c.statusError
@@ -94,7 +97,7 @@ export function AccountCard({
         ? c.statusReady
         : c.statusPending;
 
-  const authChipClass = !session
+  const authChipClass = account.disabled ? 'warn' : !session
     ? ''
     : session.error
       ? 'warn'
@@ -219,7 +222,7 @@ export function AccountCard({
           <button
             type="button"
             className="btn btn-sm btn-primary"
-            disabled={isBusy}
+            disabled={isBusy || account.disabled}
             onClick={() => onSwitchAndRestart(account)}
             title={isAuthenticated ? c.switchTitleReady : c.switchTitlePending}
           >
@@ -231,7 +234,7 @@ export function AccountCard({
             <button
               type="button"
               className="btn btn-sm"
-              disabled={isBusy}
+              disabled={isBusy || account.disabled}
               onClick={() => onStartLogin(account, account.preferredAuthMode)}
               title={c.preloginTitle}
             >
@@ -240,7 +243,7 @@ export function AccountCard({
             </button>
             <button type="button" className="btn icon-btn warmup-icon" title={w.action}
               aria-label={w.action} data-warmup-state={warmup?.state}
-              disabled={isBusy || warmupBusy || !isAuthenticated || warmup?.state === 'restricted'}
+              disabled={isBusy || warmupBusy || !isAuthenticated || quota.status?.error === 'restricted' || warmup?.state === 'restricted'}
               onClick={onWarmup}>
               {warmup?.state === 'running'
                 ? <Loader2 className="spin" size={13} aria-hidden="true" />
@@ -270,6 +273,13 @@ export function AccountCard({
             title={c.editTitle}
           >
             <Edit3 size={13} />
+          </button>
+          <button type="button" className="btn icon-btn"
+            disabled={disableModify}
+            title={account.disabled ? w.enableAccount : w.disableAccount}
+            aria-label={account.disabled ? w.enableAccount : w.disableAccount}
+            onClick={onSetDisabled}>
+            {account.disabled ? <Power size={13} aria-hidden="true" /> : <Ban size={13} aria-hidden="true" />}
           </button>
           <button
             type="button"

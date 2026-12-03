@@ -17,6 +17,7 @@ export interface AccountManagerApi {
   probeAccount: (accountId: string) => Promise<AppStateSnapshot>;
   saveAccount: (input: AccountSaveInput) => Promise<AppStateSnapshot & { savedAccountId?: string }>;
   quickAddAccount: (options?: { restartAfterLogin?: boolean; authMode?: AuthMode }) => Promise<void>;
+  setAccountDisabled: (id: string, disabled: boolean) => Promise<AppStateSnapshot>;
   deleteAccount: (id: string, removeProfileDir?: boolean) => Promise<AppStateSnapshot>;
   startLogin: (input: LoginStartInput) => Promise<void>;
   startSwitchAndRestart: (input: SwitchStartInput) => Promise<void>;
@@ -45,6 +46,7 @@ const api: AccountManagerApi = {
   probeAccount: (accountId) => ipcRenderer.invoke('acp:probeAccount', accountId),
   saveAccount: (input) => ipcRenderer.invoke('account:save', input),
   quickAddAccount: (options) => ipcRenderer.invoke('account:quickAdd', options),
+  setAccountDisabled: (id, disabled) => ipcRenderer.invoke('account:setDisabled', id, disabled),
   deleteAccount: (id, removeProfileDir) =>
     ipcRenderer.invoke('account:delete', id, removeProfileDir),
   startLogin: (input) => ipcRenderer.invoke('acp:loginStart', input),

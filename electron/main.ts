@@ -65,7 +65,6 @@ import {
   syncProfileConfigToHost,
 } from './envIsolation';
 import * as agyBinary from './acp/binary';
-import { isServiceRestriction as isWarmupRestriction, quotaBaseEnv as warmupBaseEnv, QuotaReadError as WarmupQuotaError, readAccountQuotas as readWarmupQuotaTimes } from './quota';
 import { WarmupSchedule } from './warmupSchedule';
 import { generateNextAccountDefaults, ProfileStore } from './store';
 import { formatTrayMenuAccountLabel, formatTraySlotBadge } from './trayLabel';
@@ -358,11 +357,39 @@ function isWorkflowRunning(): boolean {
   );
 }
 
+const accountRequests = new Map<string, Set<() => void>>();
+
+function accountCanRun(id: string): boolean {
+  const account = store.getAccount(id);
+  return Boolean(account && !account.disabled);
+}
+
+function trackAccountRequest(id: string, cancel: () => void): () => void {
+  const pending = accountRequests.get(id) ?? new Set();
+  pending.add(cancel);
+  accountRequests.set(id, pending);
+  return () => {
+    pending.delete(cancel);
+    if (!pending.size && accountRequests.get(id) === pending) accountRequests.delete(id);
+  };
+}
+
+async function readProfileQuotas(accountId: string, executable: string, env: NodeJS.ProcessEnv) {
+  if (!accountCanRun(accountId)) throw new QuotaReadError('unavailable');
+  const controller = new AbortController();
+  const detach = trackAccountRequest(accountId, () => controller.abort());
+  try {
+    return await readAccountQuotas(executable, env, getProbeCwd(), controller.signal);
+  } finally {
+    detach();
+  }
+}
+
 async function refreshQuotas(accountId?: string): Promise<AppStateSnapshot> {
-  if (quitting || quotaRefreshRunning || isWorkflowRunning() || isRefreshing) return getSnapshotState();
+  if (quitting || quotaRefreshRunning || isWarmingUp || isWorkflowRunning() || isRefreshing) return getSnapshotState();
   const settings = store.getSettings();
   const accounts = store.listAccounts().filter((account) =>
-    (accountId === undefined ? !account.quotaRestricted : account.id === accountId) &&
+    !account.disabled && (accountId === undefined ? !account.quotaRestricted : account.id === accountId) &&
     sessionStatuses[account.id]?.authenticated === true,
   );
   if (!accounts.length) return getSnapshotState();
@@ -376,9 +403,9 @@ async function refreshQuotas(accountId?: string): Promise<AppStateSnapshot> {
       if (quitting || isWorkflowRunning() || isRefreshing ||
           store.getSettings().profilesRootDir !== settings.profilesRootDir) break;
       const session = sessionStatuses[account.id];
-      if (!session?.authenticated || !store.getAccount(account.id)) continue;
+      if (!session?.authenticated || !accountCanRun(account.id)) continue;
       const stillCurrent = () => !quitting && !isWorkflowRunning() &&
-        Boolean(store.getAccount(account.id)) && sessionStatuses[account.id] === session &&
+        accountCanRun(account.id) && sessionStatuses[account.id] === session &&
         store.getSettings().profilesRootDir === settings.profilesRootDir;
       const startedAt = Date.now();
       const audit = (status: 'ok' | 'error', detail: string) => recordAudit({
@@ -392,7 +419,7 @@ async function refreshQuotas(accountId?: string): Promise<AppStateSnapshot> {
           baseEnv: quotaBaseEnv(buildBaseEnv()),
         });
         if (!agyPath || session.profileHome !== built.profileHome) throw new QuotaReadError('unavailable');
-        const entries = await readAccountQuotas(agyPath, built.env, getProbeCwd());
+        const entries = await readProfileQuotas(account.id, agyPath, built.env);
         if (stillCurrent()) {
           store.markQuotaRestriction(account.id, false);
           quotaStatuses.set(account.id, { entries, updatedAt: new Date().toISOString() });
@@ -463,8 +490,12 @@ function updateTray(): void {
       id: a.id,
       nickname: a.nickname,
       emailHint: a.emailHint ?? '',
+      disabled: a.disabled === true,
       auth: sessionStatuses[a.id]?.authenticated === true,
     })),
+    quotaRefreshRunning,
+    isWarmingUp,
+    restrictedAccounts: data.accounts.filter((account) => account.quotaRestricted || warmupStatuses.get(account.id)?.state === 'restricted').map((account) => account.id),
     running: Boolean(appStatus?.running),
     isRefreshing,
     workflowBusy: isWorkflowRunning(),
@@ -521,10 +552,12 @@ function updateTray(): void {
     { type: 'separator' },
   ];
 
-  if (data.accounts.length > 0) {
+  const switchable = data.accounts.map((account, idx) => ({ account, idx }))
+    .filter(({ account }) => !account.disabled);
+  if (switchable.length > 0) {
     menuItems.push({
       label: trayMsgs.switchAccount,
-      submenu: data.accounts.map((acc, idx) => {
+      submenu: switchable.map(({ account: acc, idx }) => {
         const status = sessionStatuses[acc.id];
         const readyTag = status?.authenticated ? '✓' : '○';
         return {
@@ -544,6 +577,8 @@ function updateTray(): void {
     });
   }
 
+  const quotaAccounts = data.accounts.filter((account) => !account.disabled && !account.quotaRestricted && sessionStatuses[account.id]?.authenticated === true);
+  const canRunFromTray = !isRefreshing && !quotaRefreshRunning && !isWarmingUp && !isWorkflowRunning();
   menuItems.push(
     {
       label: trayMsgs.addAccount,
@@ -554,8 +589,18 @@ function updateTray(): void {
       },
     },
     {
+      label: quotaRefreshRunning ? trayMsgs.refreshingQuotas : trayMsgs.refreshQuotas,
+      enabled: canRunFromTray && quotaAccounts.length > 0,
+      click: () => { void refreshQuotas().catch(() => undefined); },
+    },
+    {
+      label: isWarmingUp ? trayMsgs.warmingUp : trayMsgs.warmUpAll,
+      enabled: canRunFromTray && quotaAccounts.some(isWarmupEligible),
+      click: () => { void runWarmups().catch(() => undefined); },
+    },
+    {
       label: isRefreshing ? trayMsgs.refreshing : trayMsgs.refresh,
-      enabled: !isRefreshing && !isWorkflowRunning(),
+      enabled: canRunFromTray,
       click: () => {
         void refreshAll();
       },
@@ -650,7 +695,7 @@ async function probeAccountInternal(
   settings: AppSettings,
   options?: { builtEnv?: BuiltProfileEnv },
 ): Promise<ProfileSessionStatus> {
-  if (!store.getAccount(account.id)) {
+  if (!accountCanRun(account.id)) {
     const fallbackBuilt = buildProfileEnv(account, { profilesRootDir: settings.profilesRootDir });
     return {
       accountId: account.id,
@@ -676,18 +721,24 @@ async function probeAccountInternal(
         })
       : buildProfileEnv(account, { profilesRootDir: settings.profilesRootDir }));
 
+  if (!accountCanRun(account.id)) {
+    return { accountId: account.id, authenticated: false, supportsLogout: false,
+      checkedAt: new Date().toISOString(), profileHome: built.profileHome, envPreview: built.envPreview };
+  }
+
   const client = new AcpClient({
     agyPath,
     env: built.env,
     onAudit: recordAudit,
   });
 
+  const detachProbe = trackAccountRequest(account.id, () => { void client.close(); });
   try {
     const initRes = await client.initialize();
     const probe = await client.probeAuthStatus(getProbeCwd());
 
     // Account may have been deleted while ACP subprocess was running
-    if (!store.getAccount(account.id)) {
+    if (!accountCanRun(account.id)) {
       return {
         accountId: account.id,
         authenticated: false,
@@ -721,13 +772,13 @@ async function probeAccountInternal(
       profileHome: built.profileHome,
       envPreview: built.envPreview,
     };
-    if (store.getAccount(account.id)) {
+    if (accountCanRun(account.id)) {
       sessionStatuses[account.id] = status;
     }
     return status;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    if (isServiceRestriction(msg)) store.markQuotaRestriction(account.id, true);
+    if (accountCanRun(account.id) && isServiceRestriction(msg)) store.markQuotaRestriction(account.id, true);
     const status: ProfileSessionStatus = {
       accountId: account.id,
       authenticated: false,
@@ -737,11 +788,12 @@ async function probeAccountInternal(
       envPreview: built.envPreview,
       error: msg,
     };
-    if (store.getAccount(account.id)) {
+    if (accountCanRun(account.id)) {
       sessionStatuses[account.id] = status;
     }
     return status;
   } finally {
+    detachProbe();
     await client.close();
   }
 }
@@ -775,7 +827,7 @@ async function refreshAll(): Promise<AppStateSnapshot> {
     scheduleBroadcastState();
 
     if (agyPath) {
-      const accounts = store.listAccounts();
+      const accounts = store.listAccounts().filter((account) => !account.disabled);
       await runWithConcurrency(accounts, 3, async (acc) => {
         await probeAccountInternal(acc, agyPath, settings);
         scheduleBroadcastState();
@@ -1050,6 +1102,8 @@ async function startLoginFlow(input: LoginStartInput): Promise<void> {
   if (!target) {
     throw new Error(m.accountNotFound);
   }
+
+  if (target.disabled) return;
 
   const settings = store.getSettings();
   const agyPath = resolveAgyBinary(settings.agyPathOverride);
@@ -1332,6 +1386,8 @@ async function startSwitchAndRestart(
     throw new Error(m.accountNotFound);
   }
 
+  if (target.disabled) return;
+
   const settings = store.getSettings();
   const agyPath = resolveAgyBinary(settings.agyPathOverride);
   if (!agyPath) {
@@ -1443,14 +1499,14 @@ async function startSwitchAndRestart(
 }
 
 function isWarmupEligible(account: AccountProfile): boolean {
-  return sessionStatuses[account.id]?.authenticated === true &&
-    !isWarmupRestriction(sessionStatuses[account.id]?.error ?? '') &&
+  return !account.disabled && sessionStatuses[account.id]?.authenticated === true &&
+    !isServiceRestriction(sessionStatuses[account.id]?.error ?? '') &&
     !('quotaRestricted' in account && account.quotaRestricted === true) &&
     warmupStatuses.get(account.id)?.state !== 'restricted';
 }
 
 async function runWarmups(accountId?: string): Promise<AppStateSnapshot> {
-  if (isWarmingUp || isRefreshing || isWorkflowRunning()) return getSnapshotState();
+  if (isWarmingUp || quotaRefreshRunning || isRefreshing || isWorkflowRunning()) return getSnapshotState();
   const settings = store.getSettings();
   const agyPath = resolveAgyBinary(settings.agyPathOverride);
   if (!agyPath) return getSnapshotState();
@@ -1466,7 +1522,7 @@ async function runWarmups(accountId?: string): Promise<AppStateSnapshot> {
       const current = store.getAccount(account.id);
       if (!current || !isWarmupEligible(current)) continue;
       const snapshot = sessionStatuses[account.id];
-      const baseEnv = warmupBaseEnv(agyBinary.buildBaseEnv());
+      const baseEnv = quotaBaseEnv(agyBinary.buildBaseEnv());
       const built = buildProfileEnv(account, { profilesRootDir: settings.profilesRootDir, baseEnv });
       if (built.profileHome !== snapshot.profileHome) continue;
       const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'antigravity-warmup-'));
@@ -1478,18 +1534,21 @@ async function runWarmups(accountId?: string): Promise<AppStateSnapshot> {
       const now = new Date().toISOString();
       warmupStatuses.set(account.id, { state: 'running', checkedAt: now });
       scheduleBroadcastState();
+      const detachWarmup = trackAccountRequest(account.id, () => { void client.close(); });
       let state: WarmupStatus['state'] = 'failed';
       try {
         await client.initialize();
         await client.warmUp(cwd);
         state = 'ready';
       } catch (error) {
-        if (isWarmupRestriction(error instanceof Error ? error.message : String(error))) state = 'restricted';
+        if (isServiceRestriction(error instanceof Error ? error.message : String(error))) state = 'restricted';
       } finally {
+        detachWarmup();
         await client.close();
         fs.rmSync(cwd, { force: true, recursive: true });
       }
-      if (store.getAccount(account.id) && sessionStatuses[account.id] === snapshot) {
+      if (accountCanRun(account.id) && sessionStatuses[account.id] === snapshot) {
+        if (state === 'restricted') store.markQuotaRestriction(account.id, true);
         warmupStatuses.set(account.id, { state, checkedAt: new Date().toISOString() });
         recordAudit({ id: crypto.randomUUID(), timestamp: now, source: 'ACP_RPC',
           operation: `Warm up (${account.nickname})`, status: state === 'ready' ? 'ok' : 'error', detail: state });
@@ -1507,11 +1566,11 @@ async function runWarmups(accountId?: string): Promise<AppStateSnapshot> {
 }
 
 async function tickWarmupSchedule(): Promise<void> {
-  if (isReadingWarmupSchedule || isWarmingUp || isRefreshing || isWorkflowRunning()) return;
+  if (isReadingWarmupSchedule || quotaRefreshRunning || isWarmingUp || isRefreshing || isWorkflowRunning()) return;
   const settings = store.getSettings();
   const mode = settings.warmupSchedule;
   const executable = resolveAgyBinary(settings.agyPathOverride);
-  if (mode === 'off' || !executable) return;
+  if ((!mode['five-hour'] && !mode.weekly) || !executable) return;
   const revision = warmupScheduleRevision;
   isReadingWarmupSchedule = true;
   try {
@@ -1534,16 +1593,17 @@ async function tickWarmupSchedule(): Promise<void> {
       }
       const built = buildProfileEnv(account, {
         profilesRootDir: settings.profilesRootDir,
-        baseEnv: warmupBaseEnv(agyBinary.buildBaseEnv()),
+        baseEnv: quotaBaseEnv(agyBinary.buildBaseEnv()),
       });
       if (built.profileHome !== session.profileHome) continue;
       const stillCurrent = () => revision === warmupScheduleRevision &&
-        sessionStatuses[account.id] === session && Boolean(store.getAccount(account.id));
+        sessionStatuses[account.id] === session && accountCanRun(account.id);
       try {
-        const entries = await readWarmupQuotaTimes(executable, built.env, getProbeCwd());
+        const entries = await readProfileQuotas(account.id, executable, built.env);
         if (stillCurrent()) warmupSchedule.observe(account.id, identity, entries, mode, Date.now());
       } catch (error) {
-        if (stillCurrent() && error instanceof WarmupQuotaError && error.kind === 'restricted') {
+        if (stillCurrent() && error instanceof QuotaReadError && error.kind === 'restricted') {
+          store.markQuotaRestriction(account.id, true);
           warmupStatuses.set(account.id, { state: 'restricted', checkedAt: new Date().toISOString() });
           broadcastState();
         }
@@ -1563,7 +1623,7 @@ function configureWarmupSchedule(): void {
   clearInterval(warmupScheduleTimer);
   warmupScheduleTimer = undefined;
   warmupSchedule.clear();
-  if (settings.warmupSchedule === 'off') return;
+  if (!settings.warmupSchedule['five-hour'] && !settings.warmupSchedule.weekly) return;
   const tick = () => { void tickWarmupSchedule().catch(() => undefined); };
   warmupScheduleTimer = setInterval(tick, 30_000);
   tick();
@@ -1754,6 +1814,7 @@ async function logoutAccount(accountId: string): Promise<AppStateSnapshot> {
   if (!target) {
     throw new Error(m.accountNotFound);
   }
+  if (!accountCanRun(accountId)) return getSnapshotState();
   const settings = store.getSettings();
   const agyPath = resolveAgyBinary(settings.agyPathOverride);
   if (!agyPath) {
@@ -1968,6 +2029,19 @@ function registerIpcHandlers(): void {
     },
   );
 
+  ipcMain.handle('account:setDisabled', async (_evt, id: string, disabled: boolean) => {
+    if (typeof id !== 'string' || typeof disabled !== 'boolean') throw new Error('Invalid account state');
+    store.setAccountDisabled(id, disabled);
+    if (disabled) {
+      for (const cancel of accountRequests.get(id) ?? []) cancel();
+      delete sessionStatuses[id];
+      warmupSchedule.remove(id);
+    }
+    broadcastState();
+    if (!disabled && accountCanRun(id)) return await probeSingleAccount(id);
+    return getSnapshotState();
+  });
+
   ipcMain.handle('account:delete', async (_evt, id: string, removeProfileDir?: boolean) => {
     const target = store.getAccount(id);
     const settings = store.getSettings();
@@ -2004,7 +2078,7 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('app:syncActiveToRunning', () => {
     const runningId = appStatus?.runningAccountId;
-    if (runningId && store.getAccount(runningId)) {
+    if (runningId && accountCanRun(runningId)) {
       store.setActiveAccount(runningId);
       broadcastState();
     }
@@ -2212,7 +2286,7 @@ function startAppLifecycleMonitor(): void {
       ) {
         const activeAccount = store.getAccount(store.getActiveAccountId() ?? '');
         if (
-          activeAccount?.isolationMode === 'isolated' &&
+          activeAccount?.isolationMode === 'isolated' && !activeAccount.disabled &&
           sessionStatuses[activeAccount.id]?.authenticated === true &&
           next.runningProfileHome
         ) {

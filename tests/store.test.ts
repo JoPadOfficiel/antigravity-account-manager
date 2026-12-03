@@ -62,6 +62,27 @@ describe('ProfileStore', () => {
     }
   });
 
+  it('migrates the single warm-up window and persists account opt-outs independently', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-mgr-warmup-store-'));
+    const file = path.join(dir, 'profiles.json');
+    try {
+      fs.writeFileSync(file, JSON.stringify({ settings: { warmupSchedule: 'weekly' } }));
+      const store = new ProfileStore(file);
+      expect(store.getSettings().warmupSchedule).toEqual({ 'five-hour': false, weekly: true });
+      store.updateSettings({ warmupSchedule: { 'five-hour': true, weekly: true } });
+      const account = store.upsertAccount({ nickname: 'Sample account', color: '#123456',
+        isolationMode: 'isolated', preferredAuthMode: 'terminal-login' });
+      store.setAccountDisabled(account.id, true);
+      expect(new ProfileStore(file).getAccount(account.id)?.disabled).toBe(true);
+      store.setAccountDisabled(account.id, false);
+      const reloaded = new ProfileStore(file);
+      expect(reloaded.getAccount(account.id)?.disabled).toBeUndefined();
+      expect(reloaded.getSettings().warmupSchedule).toEqual({ 'five-hour': true, weekly: true });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('persists opt-in quota settings, manual plan and confirmed restrictions', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-mgr-quota-store-'));
     const file = path.join(dir, 'profiles.json');

@@ -51,8 +51,11 @@ export function generateNextAccountDefaults(
   };
 }
 
-function normalizeWarmupSchedule(value: AppSettings['warmupSchedule']): AppSettings['warmupSchedule'] {
-  return value === 'five-hour' || value === 'weekly' ? value : 'off';
+function normalizeWarmupSchedule(value: unknown): AppSettings['warmupSchedule'] {
+  const flags = value && typeof value === 'object' ? value as Partial<AppSettings['warmupSchedule']> : {};
+  // Migrate saved settings from the previous single-window selector.
+  return { 'five-hour': value === 'five-hour' || flags['five-hour'] === true,
+    weekly: value === 'weekly' || flags.weekly === true };
 }
 
 export function createDefaultSettings(): AppSettings {
@@ -70,7 +73,7 @@ export function createDefaultSettings(): AppSettings {
     symlinkShellConfig: true,
     autoRestoreActiveAccount: true,
     showTrayAccount: false,
-    warmupSchedule: 'off',
+    warmupSchedule: normalizeWarmupSchedule(undefined),
     theme: 'system',
     language: 'auto',
   };
@@ -287,6 +290,13 @@ export class ProfileStore {
         };
       }
     }
+    this.persist();
+  }
+
+  setAccountDisabled(id: string, disabled: boolean): void {
+    const account = this.getAccount(id);
+    if (!account || Boolean(account.disabled) === disabled) return;
+    account.disabled = disabled || undefined;
     this.persist();
   }
 

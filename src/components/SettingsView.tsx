@@ -111,6 +111,15 @@ export function SettingsView({
   };
 
   const warmup = getWarmupMessages(lang);
+  const [savingWarmupSchedule, setSavingWarmupSchedule] = useState(false);
+  const updateWarmupWindow = async (window: keyof AppSettings['warmupSchedule'], checked: boolean) => {
+    setSavingWarmupSchedule(true);
+    try {
+      await onUpdateSettings({ warmupSchedule: { ...settings.warmupSchedule, [window]: checked } });
+    } finally {
+      setSavingWarmupSchedule(false);
+    }
+  };
 
   const handleAddCommand = () => {
     setPostCommands((prev) => [
@@ -502,16 +511,18 @@ export function SettingsView({
 
         <div className="card setting-row">
           <div className="setting-info">
-            <label className="setting-title" htmlFor="warmup-schedule">{warmup.schedule}</label>
+            <div className="setting-title" id="warmup-schedule-label">{warmup.schedule}</div>
             <div className="setting-desc" id="warmup-schedule-hint">{warmup.scheduleHint} {warmup.hint}</div>
           </div>
-          <select id="warmup-schedule" className="select" aria-describedby="warmup-schedule-hint"
-            value={settings.warmupSchedule}
-            onChange={(event) => void onUpdateSettings({ warmupSchedule: event.currentTarget.value as AppSettings['warmupSchedule'] })}>
-            <option value="off">{warmup.off}</option>
-            <option value="five-hour">{warmup.fiveHour}</option>
-            <option value="weekly">{warmup.weekly}</option>
-          </select>
+          <div className="warmup-window-options" role="group" aria-labelledby="warmup-schedule-label" aria-describedby="warmup-schedule-hint">
+            {(['five-hour', 'weekly'] as const).map((window) => (
+              <label key={window}>
+                <input type="checkbox" checked={settings.warmupSchedule[window]} disabled={savingWarmupSchedule}
+                  onChange={(event) => void updateWarmupWindow(window, event.currentTarget.checked)} />
+                {window === 'weekly' ? warmup.weekly : warmup.fiveHour}
+              </label>
+            ))}
+          </div>
         </div>
 
         <div className="card setting-row">

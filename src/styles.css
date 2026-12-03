@@ -1158,3 +1158,17 @@ textarea {
   clip-path: inset(50%);
   white-space: nowrap;
 }
+
+.warmup-window-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+}
+
+.warmup-window-options label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}

@@ -96,6 +96,7 @@ export async function readAccountQuotas(
   executable: string,
   env: NodeJS.ProcessEnv,
   cwd: string,
+  signal?: AbortSignal,
 ): Promise<QuotaEntry[]> {
   let output: { stdout: string; stderr: string };
   try {
@@ -107,6 +108,7 @@ export async function readAccountQuotas(
       windowsHide: true,
       encoding: 'utf8',
       timeout: 20_000,
+      signal,
       maxBuffer: 128 * 1024,
     });
   } catch (error) {
