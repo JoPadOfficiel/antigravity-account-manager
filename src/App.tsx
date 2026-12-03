@@ -494,9 +494,6 @@ export default function App() {
                         restartAfterLogin: false,
                       })
                     }
-                    onProbe={(acc) =>
-                      void window.accountManager.probeAccount(acc.id).then(setState)
-                    }
                     onLogout={(acc) => void handleLogoutAccount(acc)}
                     onOpenFolder={(acc) =>
                       void window.accountManager.openProfileInFinder(acc.id)

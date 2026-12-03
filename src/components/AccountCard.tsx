@@ -8,7 +8,6 @@ import {
   Loader2,
   LogOut,
   Power,
-  RefreshCw,
   Shield,
   Terminal,
   Trash2,
@@ -36,7 +35,6 @@ interface AccountCardProps {
   isDeleting?: boolean;
   onSwitchAndRestart: (account: AccountProfile) => void;
   onStartLogin: (account: AccountProfile, mode: AuthMode) => void;
-  onProbe: (account: AccountProfile) => void;
   onLogout: (account: AccountProfile) => void;
   onOpenFolder: (account: AccountProfile) => void;
   onEdit: (account: AccountProfile) => void;
@@ -67,7 +65,6 @@ export function AccountCard({
   isDeleting,
   onSwitchAndRestart,
   onStartLogin,
-  onProbe,
   onLogout,
   onOpenFolder,
   onEdit,
@@ -233,15 +230,6 @@ export function AccountCard({
         </div>
 
         <div className="action-group">
-          <button
-            type="button"
-            className="btn icon-btn"
-            disabled={isBusy}
-            onClick={() => onProbe(account)}
-            title={c.probeTitle}
-          >
-            <RefreshCw size={13} />
-          </button>
           {isAuthenticated && (
             <button
               type="button"
