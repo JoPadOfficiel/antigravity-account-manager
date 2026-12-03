@@ -94,6 +94,7 @@ let isWarmingUp = false;
 const warmupSchedule = new WarmupSchedule();
 let warmupScheduleTimer: ReturnType<typeof setInterval> | undefined;
 let warmupScheduleRevision = 0;
+let warmupScheduleKey = '';
 let isReadingWarmupSchedule = false;
 let updateState: UpdateState = {
   phase: 'idle',
@@ -1472,11 +1473,15 @@ async function tickWarmupSchedule(): Promise<void> {
 }
 
 function configureWarmupSchedule(): void {
+  const settings = store.getSettings();
+  const key = JSON.stringify([settings.warmupSchedule, settings.profilesRootDir, settings.agyPathOverride]);
+  if (key === warmupScheduleKey) return;
+  warmupScheduleKey = key;
   warmupScheduleRevision++;
   clearInterval(warmupScheduleTimer);
   warmupScheduleTimer = undefined;
   warmupSchedule.clear();
-  if (store.getSettings().warmupSchedule === 'off') return;
+  if (settings.warmupSchedule === 'off') return;
   const tick = () => { void tickWarmupSchedule().catch(() => undefined); };
   warmupScheduleTimer = setInterval(tick, 30_000);
   tick();
@@ -1988,12 +1993,9 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('settings:update', async (_evt, partial: Partial<AppSettings>) => {
-    const previousWarmup = store.getSettings();
     const updated = store.updateSettings(partial);
-    if (previousWarmup.warmupSchedule !== updated.warmupSchedule ||
-        previousWarmup.profilesRootDir !== updated.profilesRootDir ||
-        previousWarmup.agyPathOverride !== updated.agyPathOverride) configureWarmupSchedule();
     applyThemeSetting(updated.theme);
+    configureWarmupSchedule();
     if (
       partial.shareConversationsAndProjects !== undefined ||
       partial.shareGlobalCustomizations !== undefined ||
@@ -2207,10 +2209,10 @@ app.whenReady().then(() => {
   if (process.env.ACP_MANAGER_SMOKE_TEST !== '1') {
     void refreshAll();
     startAppLifecycleMonitor();
-    configureWarmupSchedule();
     setTimeout(() => {
       void cleanupStaleProfileTrash(store.getSettings().profilesRootDir, recordAudit);
     }, 3000);
+    configureWarmupSchedule();
   }
 
   app.on('activate', () => {
@@ -2218,14 +2220,14 @@ app.whenReady().then(() => {
   });
 });
 
-app.on('will-quit', () => {
-  warmupScheduleRevision++;
-  clearInterval(warmupScheduleTimer);
-});
-
 app.on('window-all-closed', () => {
   // Keep macOS Menu Bar Tray active when window closes
   if (process.platform !== 'darwin') {
     app.quit();
   }
+});
+
+app.on('will-quit', () => {
+  warmupScheduleRevision++;
+  clearInterval(warmupScheduleTimer);
 });

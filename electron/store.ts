@@ -50,6 +50,10 @@ export function generateNextAccountDefaults(
   };
 }
 
+function normalizeWarmupSchedule(value: AppSettings['warmupSchedule']): AppSettings['warmupSchedule'] {
+  return value === 'five-hour' || value === 'weekly' ? value : 'off';
+}
+
 export function createDefaultSettings(): AppSettings {
   return {
     agyPathOverride: '',
@@ -68,10 +72,6 @@ export function createDefaultSettings(): AppSettings {
     theme: 'system',
     language: 'auto',
   };
-}
-
-function normalizeWarmupSchedule(value: AppSettings['warmupSchedule']): AppSettings['warmupSchedule'] {
-  return value === 'five-hour' || value === 'weekly' ? value : 'off';
 }
 
 function createDefaultStore(): StoreData {
@@ -116,7 +116,6 @@ export class ProfileStore {
         ...defaults,
         ...(parsed.settings ?? {}),
       };
-      mergedSettings.warmupSchedule = normalizeWarmupSchedule(mergedSettings.warmupSchedule);
       let needsPersist = false;
       const migrations = {
         ...(parsed.migrations ?? {}),
@@ -151,6 +150,7 @@ export class ProfileStore {
       if (!Array.isArray(mergedSettings.postRestartCommands)) {
         mergedSettings.postRestartCommands = [];
       }
+      mergedSettings.warmupSchedule = normalizeWarmupSchedule(mergedSettings.warmupSchedule);
       return {
         data: {
           version: 1,
@@ -322,8 +322,8 @@ export class ProfileStore {
     this.data.settings = {
       ...this.data.settings,
       ...partial,
+      warmupSchedule: normalizeWarmupSchedule(partial.warmupSchedule ?? this.data.settings.warmupSchedule),
     };
-    this.data.settings.warmupSchedule = normalizeWarmupSchedule(this.data.settings.warmupSchedule);
     this.persist();
     return { ...this.data.settings };
   }
