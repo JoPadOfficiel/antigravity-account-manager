@@ -17,6 +17,8 @@ import type {
 } from '../../shared/types';
 import { getQuotaMessages, quotaRefreshIntervals } from '../quotaMessages';
 
+import { getWarmupMessages } from '../warmupMessages';
+
 interface SettingsViewProps {
   lang: ResolvedLanguage;
   systemLocale: string;
@@ -107,6 +109,8 @@ export function SettingsView({
       setSavingQuotaInterval(false);
     }
   };
+
+  const warmup = getWarmupMessages(lang);
 
   const handleAddCommand = () => {
     setPostCommands((prev) => [
@@ -494,6 +498,20 @@ export function SettingsView({
             onChange={(checked) => void onUpdateSettings({ symlinkShellConfig: checked })}
             label={settings.symlinkShellConfig ? s.enabled : s.disabled}
           />
+        </div>
+
+        <div className="card setting-row">
+          <div className="setting-info">
+            <label className="setting-title" htmlFor="warmup-schedule">{warmup.schedule}</label>
+            <div className="setting-desc" id="warmup-schedule-hint">{warmup.scheduleHint} {warmup.hint}</div>
+          </div>
+          <select id="warmup-schedule" className="select" aria-describedby="warmup-schedule-hint"
+            value={settings.warmupSchedule}
+            onChange={(event) => void onUpdateSettings({ warmupSchedule: event.currentTarget.value as AppSettings['warmupSchedule'] })}>
+            <option value="off">{warmup.off}</option>
+            <option value="five-hour">{warmup.fiveHour}</option>
+            <option value="weekly">{warmup.weekly}</option>
+          </select>
         </div>
 
         <div className="card setting-row">

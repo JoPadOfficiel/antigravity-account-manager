@@ -51,6 +51,10 @@ export function generateNextAccountDefaults(
   };
 }
 
+function normalizeWarmupSchedule(value: AppSettings['warmupSchedule']): AppSettings['warmupSchedule'] {
+  return value === 'five-hour' || value === 'weekly' ? value : 'off';
+}
+
 export function createDefaultSettings(): AppSettings {
   return {
     agyPathOverride: '',
@@ -66,6 +70,7 @@ export function createDefaultSettings(): AppSettings {
     symlinkShellConfig: true,
     autoRestoreActiveAccount: true,
     showTrayAccount: false,
+    warmupSchedule: 'off',
     theme: 'system',
     language: 'auto',
   };
@@ -152,6 +157,7 @@ export class ProfileStore {
       if (!Array.isArray(mergedSettings.postRestartCommands)) {
         mergedSettings.postRestartCommands = [];
       }
+      mergedSettings.warmupSchedule = normalizeWarmupSchedule(mergedSettings.warmupSchedule);
       return {
         data: {
           version: 1,
@@ -336,6 +342,7 @@ export class ProfileStore {
     this.data.settings = {
       ...this.data.settings,
       ...partial,
+      warmupSchedule: normalizeWarmupSchedule(partial.warmupSchedule ?? this.data.settings.warmupSchedule),
     };
     this.data.settings.quotaRefreshMinutes = normalizeQuotaInterval(this.data.settings.quotaRefreshMinutes);
     this.persist();

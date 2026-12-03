@@ -112,6 +112,9 @@ export class AcpClient {
   private closed = false;
   private tempLogFile: string | null = null;
 
+  private warmupOutput: string | null = null;
+  private warmupSessionId: string | undefined;
+
   constructor(options: {
     agyPath: string;
     args?: string[];
@@ -171,6 +174,24 @@ export class AcpClient {
       } catch {
         this.maybeEmitAuthUrl(trimmed);
         return;
+      }
+
+      if (this.warmupOutput !== null && typeof msg.method === 'string') {
+        if (typeof msg.id === 'number' || typeof msg.id === 'string') {
+          const permission = msg.method === 'session/request_permission';
+          child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, ...(permission
+            ? { result: { outcome: { outcome: 'cancelled' } } }
+            : { error: { code: -32601, message: 'Client capability unavailable during warm-up' } }) })}\n`);
+          return;
+        }
+        if (msg.method === 'session/update') {
+          const params = msg.params as { sessionId?: string; update?: { sessionUpdate?: string; content?: { text?: string } } } | undefined;
+          if (!this.warmupSessionId || params?.sessionId !== this.warmupSessionId) return;
+          const update = params.update;
+          if (update?.sessionUpdate === 'agent_message_chunk' && typeof update.content?.text === 'string') {
+            this.warmupOutput = (this.warmupOutput + update.content.text).slice(0, 4096);
+          }
+        }
       }
 
       const id = msg.id;
@@ -430,6 +451,26 @@ export class AcpClient {
       { methodId },
       { timeoutMs: 180000, signal, auditDetail: `methodId=${methodId}` },
     );
+  }
+
+  async warmUp(cwd: string): Promise<void> {
+    this.warmupOutput = '';
+    try {
+      const session = await this.request<{ sessionId?: string }>('session/new', { cwd, mcpServers: [] });
+      if (!session.sessionId) throw new Error('ACP did not create a warm-up session');
+      this.warmupSessionId = session.sessionId;
+      const reply = await this.request<{ stopReason?: string }>('session/prompt', {
+        sessionId: session.sessionId,
+        prompt: [{ type: 'text', text: 'Reply with exactly READY. Do not use any tools.' }],
+      }, { timeoutMs: 30_000 });
+      if (reply.stopReason !== 'end_turn' || this.warmupOutput.trim() !== 'READY') {
+        throw new Error(this.warmupOutput.includes('This service has been disabled in this account for violation of Terms of Service')
+          ? 'TOS_VIOLATION' : 'The model did not return the expected response');
+      }
+    } finally {
+      this.warmupOutput = null;
+      this.warmupSessionId = undefined;
+    }
   }
 
   async close(): Promise<void> {

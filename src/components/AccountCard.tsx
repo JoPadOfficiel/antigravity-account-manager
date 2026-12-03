@@ -11,14 +11,17 @@ import {
   Shield,
   Terminal,
   Trash2,
+  Zap,
 } from 'lucide-react';
 import { type ComponentProps, useState } from 'react';
 import { getMessages } from '../../shared/i18n';
+import { getWarmupMessages } from '../warmupMessages';
 import type {
   AccountProfile,
   AuthMode,
   ProfileSessionStatus,
   ResolvedLanguage,
+  WarmupStatus,
 } from '../../shared/types';
 import { getQuotaMessages } from '../quotaMessages';
 import { AccountQuotas } from './AccountQuotas';
@@ -39,6 +42,9 @@ interface AccountCardProps {
   onOpenFolder: (account: AccountProfile) => void;
   onEdit: (account: AccountProfile) => void;
   onDelete: (account: AccountProfile) => void;
+  warmup?: WarmupStatus;
+  warmupBusy: boolean;
+  onWarmup: () => void;
 }
 
 function formatDateTime(iso: string | undefined, lang: ResolvedLanguage, neverLabel: string): string {
@@ -69,12 +75,16 @@ export function AccountCard({
   onOpenFolder,
   onEdit,
   onDelete,
+  warmup,
+  warmupBusy,
+  onWarmup,
 }: AccountCardProps) {
   const [envOpen, setEnvOpen] = useState(false);
   const c = getMessages(lang).card;
   const q = getQuotaMessages(lang);
   const disableModify = Boolean(isDeleting || (isWorkflowBusy ?? isBusy));
 
+  const w = getWarmupMessages(lang);
   const isAuthenticated = session?.authenticated === true;
   const authLabel = !session
     ? c.statusUnknown
@@ -217,16 +227,27 @@ export function AccountCard({
             {isAuthenticated ? c.switchAndRestart : c.loginAndLaunch}
           </button>
 
-          <button
-            type="button"
-            className="btn btn-sm"
-            disabled={isBusy}
-            onClick={() => onStartLogin(account, account.preferredAuthMode)}
-            title={c.preloginTitle}
-          >
-            <KeyRound size={12} />
-            {isAuthenticated ? c.reauthorize : c.prelogin}
-          </button>
+          <div className="reauth-warmup-actions">
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={isBusy}
+              onClick={() => onStartLogin(account, account.preferredAuthMode)}
+              title={c.preloginTitle}
+            >
+              <KeyRound size={12} />
+              {isAuthenticated ? c.reauthorize : c.prelogin}
+            </button>
+            <button type="button" className="btn icon-btn warmup-icon" title={w.action}
+              aria-label={w.action} data-warmup-state={warmup?.state}
+              disabled={isBusy || warmupBusy || !isAuthenticated || warmup?.state === 'restricted'}
+              onClick={onWarmup}>
+              {warmup?.state === 'running'
+                ? <Loader2 className="spin" size={13} aria-hidden="true" />
+                : <Zap size={13} aria-hidden="true" />}
+            </button>
+            <span className="warmup-sr-only" role="status">{warmup ? w[warmup.state] : ''}</span>
+          </div>
         </div>
 
         <div className="action-group">

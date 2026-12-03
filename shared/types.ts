@@ -66,6 +66,13 @@ export interface RuntimeInfo {
   error?: string;
 }
 
+export type WarmupScheduleMode = 'off' | 'five-hour' | 'weekly';
+
+export interface WarmupStatus {
+  state: 'running' | 'ready' | 'failed' | 'restricted';
+  checkedAt: string;
+}
+
 export interface AuditEntry {
   id: string;
   timestamp: string;
@@ -126,6 +133,7 @@ export interface AppSettings {
   symlinkShellConfig: boolean;
   autoRestoreActiveAccount: boolean;
   showTrayAccount: boolean;
+  warmupSchedule: WarmupScheduleMode;
   theme: 'system' | 'dark' | 'light';
   language: LanguageSetting;
 }
@@ -164,6 +172,8 @@ export interface AppStateSnapshot {
   runtimeInfo: RuntimeInfo | null;
   appStatus: AntigravityAppStatus | null;
   sessionStatuses: Record<string, ProfileSessionStatus>;
+  warmupStatuses: Record<string, WarmupStatus>;
+  isWarmingUp: boolean;
   auditLog: AuditEntry[];
   workflowState: WorkflowState;
   updateState: UpdateState;

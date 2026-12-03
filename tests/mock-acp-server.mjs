@@ -44,6 +44,7 @@ if (args.includes('--login')) {
   const useAuthLogoutFallback = process.env.MOCK_AUTH_LOGOUT_FALLBACK === '1';
 
   const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  let pendingWarmup;
 
   function reply(id, result) {
     process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id, result })}\n`);
@@ -98,6 +99,36 @@ if (args.includes('--login')) {
         );
       }
       reply(id, { sessionId: 'mock-session-001' });
+      return;
+    }
+
+    if (id === 'warmup-permission' && pendingWarmup !== undefined) {
+      if (req.result?.outcome?.outcome !== 'cancelled') {
+        replyError(pendingWarmup, -32603, 'Client did not deny the tool');
+      } else {
+        let text = 'READY';
+        if (process.env.MOCK_WARMUP === 'restricted') text = 'This service has been disabled in this account for violation of Terms of Service.';
+        if (process.env.MOCK_WARMUP === 'wrong') text = 'Not the expected reply';
+        // Include another session update to ensure it is not incorporated.
+        for (const [sessionId, message] of [['wrong-session', 'Ignore me'], ['mock-session-001', text]]) {
+          process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: {
+            sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: message } },
+          } }) + '\n');
+        }
+        reply(pendingWarmup, { stopReason: 'end_turn' });
+      }
+      pendingWarmup = undefined;
+      return;
+    }
+
+    if (method === 'session/prompt') {
+      if (params?.sessionId !== 'mock-session-001' ||
+          params?.prompt?.[0]?.text !== 'Reply with exactly READY. Do not use any tools.') {
+        replyError(id, -32602, 'Unexpected warm-up request');
+        return;
+      }
+      pendingWarmup = id;
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: 'warmup-permission', method: 'session/request_permission' }) + '\n');
       return;
     }
 
