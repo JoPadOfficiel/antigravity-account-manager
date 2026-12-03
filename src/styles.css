@@ -496,7 +496,7 @@ textarea {
 
 .accounts-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(325px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(325px, 100%), 1fr));
   gap: 14px;
   align-items: start;
 }
@@ -631,6 +631,139 @@ textarea {
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
+}
+
+.quota-toolbar,
+.quota-section-header,
+.quota-gauge-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.quota-toolbar {
+  flex-wrap: wrap;
+}
+
+.quota-toolbar .action-group {
+  gap: 12px;
+  min-width: 0;
+}
+
+.quota-control {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  max-width: 100%;
+}
+
+.select.quota-select {
+  width: auto;
+  max-width: min(220px, 100%);
+  padding: 5px 8px;
+  font-size: 12px;
+  text-overflow: ellipsis;
+}
+
+.account-quotas {
+  display: grid;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--bg-muted);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  min-width: 0;
+}
+
+.quota-section-header h3 {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.quota-group {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  border-top: 1px solid var(--border);
+  padding-top: 6px;
+}
+
+.quota-group-name {
+  font-size: 12px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.quota-windows {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(112px, 100%), 1fr));
+  gap: 8px 12px;
+}
+
+.quota-gauge {
+  display: grid;
+  align-content: start;
+  gap: 3px;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.quota-gauge strong {
+  color: var(--text);
+}
+
+.quota-gauge meter {
+  width: 100%;
+  height: 6px;
+  appearance: none;
+}
+
+.quota-gauge meter::-webkit-meter-bar {
+  background: var(--border-strong);
+  border: 0;
+  border-radius: 999px;
+}
+
+.quota-gauge meter::-webkit-meter-optimum-value {
+  background: var(--accent);
+  border-radius: 999px;
+}
+
+.quota-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+
+.quota-status,
+.quota-restriction,
+.form-hint {
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.quota-restriction summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.quota-restriction p {
+  margin: 4px 0 0;
+}
+
+.quota-error {
+  color: var(--danger);
+  font-size: 11.5px;
 }
 
 .notice-banner {

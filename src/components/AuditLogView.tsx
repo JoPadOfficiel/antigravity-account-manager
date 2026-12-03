@@ -1,6 +1,7 @@
 import { Trash2 } from 'lucide-react';
 import { getMessages } from '../../shared/i18n';
 import type { AuditEntry, ResolvedLanguage } from '../../shared/types';
+import { getQuotaMessages } from '../quotaMessages';
 
 interface AuditLogViewProps {
   lang: ResolvedLanguage;
@@ -15,7 +16,7 @@ export function AuditLogView({ lang, entries, onClear }: AuditLogViewProps) {
       <div className="section-header">
         <div>
           <h2 className="section-title">{a.title}</h2>
-          <div className="section-subtitle">{a.subtitle}</div>
+          <div className="section-subtitle">{getQuotaMessages(lang).audit}</div>
         </div>
         <button
           type="button"

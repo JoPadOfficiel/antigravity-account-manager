@@ -13,6 +13,7 @@ export interface AccountManagerApi {
   platform: NodeJS.Platform;
   getState: () => Promise<AppStateSnapshot>;
   refreshAll: () => Promise<AppStateSnapshot>;
+  refreshQuotas: (accountId?: string) => Promise<AppStateSnapshot>;
   probeAccount: (accountId: string) => Promise<AppStateSnapshot>;
   saveAccount: (input: AccountSaveInput) => Promise<AppStateSnapshot & { savedAccountId?: string }>;
   quickAddAccount: (options?: { restartAfterLogin?: boolean; authMode?: AuthMode }) => Promise<void>;
@@ -39,6 +40,7 @@ const api: AccountManagerApi = {
   platform: process.platform,
   getState: () => ipcRenderer.invoke('state:get'),
   refreshAll: () => ipcRenderer.invoke('acp:refreshAll'),
+  refreshQuotas: (accountId) => ipcRenderer.invoke('quota:refresh', accountId),
   probeAccount: (accountId) => ipcRenderer.invoke('acp:probeAccount', accountId),
   saveAccount: (input) => ipcRenderer.invoke('account:save', input),
   quickAddAccount: (options) => ipcRenderer.invoke('account:quickAdd', options),

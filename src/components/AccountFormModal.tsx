@@ -2,12 +2,14 @@ import { X } from 'lucide-react';
 import { FormEvent, useState } from 'react';
 import { getMessages } from '../../shared/i18n';
 import type {
+  AccountPlan,
   AccountProfile,
   AccountSaveInput,
   AuthMode,
   IsolationMode,
   ResolvedLanguage,
 } from '../../shared/types';
+import { accountPlans, getQuotaMessages } from '../quotaMessages';
 
 const PRESET_COLORS = [
   '#3b82f6',
@@ -39,9 +41,11 @@ export function AccountFormModal({
   onSave,
 }: AccountFormModalProps) {
   const f = getMessages(lang).form;
+  const q = getQuotaMessages(lang);
   const [nickname, setNickname] = useState(initial?.nickname ?? '');
   const [emailHint, setEmailHint] = useState(initial?.emailHint ?? '');
   const [note, setNote] = useState(initial?.note ?? '');
+  const [plan, setPlan] = useState<AccountPlan>(initial?.plan ?? 'unknown');
   const [color, setColor] = useState(initial?.color ?? PRESET_COLORS[0]);
   const [isolationMode, setIsolationMode] = useState<IsolationMode>(
     initial?.isolationMode ?? defaultIsolationMode ?? 'isolated',
@@ -66,6 +70,7 @@ export function AccountFormModal({
         nickname,
         emailHint,
         note,
+        plan,
         color,
         isolationMode,
         preferredAuthMode,
@@ -145,6 +150,22 @@ export function AccountFormModal({
               <option value="oauth-personal">{f.authPersonal}</option>
               <option value="oauth-business">{f.authBusiness}</option>
             </select>
+          </div>
+
+          <div className="form-field">
+            <label htmlFor="acc-plan">{q.plan}</label>
+            <select
+              id="acc-plan"
+              className="select"
+              aria-describedby="acc-plan-hint"
+              value={plan}
+              onChange={(e) => setPlan(e.currentTarget.value as AccountPlan)}
+            >
+              {accountPlans.map((option) => (
+                <option key={option} value={option}>{q.plans[option]}</option>
+              ))}
+            </select>
+            <div className="form-hint" id="acc-plan-hint">{q.planHint}</div>
           </div>
 
           <div className="form-field">

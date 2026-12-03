@@ -1,5 +1,5 @@
-import { ExternalLink, Globe, Plus, ShieldCheck, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { ExternalLink, Globe, Loader2, Plus, RefreshCw, ShieldCheck, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import { detectLanguageFromLocale, getMessages } from '../shared/i18n';
 import type {
   AccountProfile,
@@ -16,11 +16,22 @@ import { AuditLogView } from './components/AuditLogView';
 import { ActiveTab, Header } from './components/Header';
 import { SettingsView } from './components/SettingsView';
 import { WorkflowModal } from './components/WorkflowModal';
+import { getQuotaMessages, quotaRefreshIntervals } from './quotaMessages';
+import { getQuotaSortOptions, sortAccounts } from './quotaSort';
+
+const accountFilters = ['all', 'free', 'pro', 'ultra', 'abnormal', 'restricted'] as const;
+type AccountFilter = typeof accountFilters[number];
 
 export default function App() {
   const [state, setState] = useState<AppStateSnapshot | null>(null);
   const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
   const [deletingIds, setDeletingIds] = useState<Set<string>>(() => new Set());
+  const [accountFilter, setAccountFilter] = useState<AccountFilter>('all');
+  const [accountSort, setAccountSort] = useState('default');
+  const [quotaNow, setQuotaNow] = useState(Date.now);
+  const [quotaRequest, setQuotaRequest] = useState<{ accountId?: string } | null>(null);
+  const [quotaFailure, setQuotaFailure] = useState<{ accountId?: string } | null>(null);
+  const quotaRequestInFlight = useRef(false);
   const [formModal, setFormModal] = useState<{
     open: boolean;
     editing?: AccountProfile;
@@ -48,6 +59,10 @@ export default function App() {
     state?.runtimeInfo?.platform ||
     '';
   const t = getMessages(lang);
+  const q = getQuotaMessages(lang);
+  const showQuotaClock = activeTab === 'dashboard' && Object.values(state?.quotaStatuses ?? {}).some(
+    (status) => status.updatedAt || status.entries.some((entry) => entry.resetAt),
+  );
 
   useEffect(() => {
     document.documentElement.lang = lang;
@@ -58,6 +73,14 @@ export default function App() {
       document.documentElement.dataset.platform = platform;
     }
   }, [platform]);
+
+  useEffect(() => {
+    if (!showQuotaClock) return;
+    const tick = () => setQuotaNow(Date.now());
+    tick();
+    const timer = window.setInterval(tick, 15_000);
+    return () => window.clearInterval(timer);
+  }, [showQuotaClock]);
 
   if (!state) {
     return (
@@ -86,6 +109,45 @@ export default function App() {
     state.workflowState.phase !== 'cancelled';
   const isBusy = isWorkflowBusy || state.isRefreshing;
   const targetAccount = state.accounts.find((a) => a.id === state.workflowState.targetAccountId);
+  const quotaStatuses = state.quotaStatuses ?? {};
+  const quotaRefreshAvailable = typeof window.accountManager.refreshQuotas === 'function';
+  const quotaRefreshMinutes = quotaRefreshIntervals.find(
+    (minutes) => minutes === state.settings.quotaRefreshMinutes,
+  ) ?? 0;
+  const quotaRefreshBusy = Boolean(quotaRequest || state.isRefreshingQuotas);
+  const quotaRefreshDisabled = !quotaRefreshAvailable || quotaRefreshBusy || isBusy;
+  const refreshingAllQuotas = quotaRequest ? quotaRequest.accountId === undefined : state.isRefreshingQuotas;
+  const filterLabels = { ...q.plans, all: q.allAccounts, abnormal: q.abnormal, restricted: q.restricted };
+  const quotaSortOptions = getQuotaSortOptions(state.accounts, quotaStatuses, lang);
+  const quotaSortOption = quotaSortOptions.find((option) => option.key === accountSort);
+  const filteredAccounts = state.accounts.filter((account) => {
+    const error = quotaStatuses[account.id]?.error;
+    if (accountFilter === 'all') return true;
+    if (accountFilter === 'abnormal') return error === 'restricted' || error === 'unavailable';
+    if (accountFilter === 'restricted') return error === 'restricted';
+    return account.plan === accountFilter;
+  });
+  const visibleAccounts = sortAccounts(
+    filteredAccounts, quotaStatuses, accountSort === 'reset' ? 'reset' : quotaSortOption, quotaNow,
+  );
+
+  const handleRefreshQuotas = async (accountId?: string) => {
+    const api = window.accountManager;
+    if (!api.refreshQuotas || quotaRefreshDisabled || quotaRequestInFlight.current) return;
+    quotaRequestInFlight.current = true;
+    setQuotaRequest({ accountId });
+    setQuotaFailure(null);
+    try {
+      const next = accountId === undefined ? await api.refreshQuotas() : await api.refreshQuotas(accountId);
+      setState(next);
+      setQuotaNow(Date.now());
+    } catch {
+      setQuotaFailure({ accountId });
+    } finally {
+      quotaRequestInFlight.current = false;
+      setQuotaRequest(null);
+    }
+  };
 
   const handleSaveAccount = async (input: AccountSaveInput) => {
     const next = await window.accountManager.saveAccount(input);
@@ -143,6 +205,7 @@ export default function App() {
         color: account.color,
         isolationMode: account.isolationMode,
         preferredAuthMode: account.preferredAuthMode,
+        plan: account.plan,
       });
     }
     await window.accountManager.cancelWorkflow();
@@ -292,6 +355,59 @@ export default function App() {
               </div>
             </div>
 
+            {state.accounts.length > 0 && (
+              <div className="quota-toolbar">
+                <div className="action-group">
+                  <label className="quota-control">
+                    {q.filter}
+                    <select
+                      className="select quota-select"
+                      value={accountFilter}
+                      onChange={(event) => setAccountFilter(event.currentTarget.value as AccountFilter)}
+                    >
+                      {accountFilters.map((filter) => (
+                        <option key={filter} value={filter}>{filterLabels[filter]}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="quota-control">
+                    {q.sort}
+                    <select
+                      className="select quota-select"
+                      value={quotaSortOption?.key ?? (accountSort === 'reset' ? 'reset' : 'default')}
+                      onChange={(event) => setAccountSort(event.currentTarget.value)}
+                    >
+                      <option value="default">{q.defaultOrder}</option>
+                      <option value="reset">{q.nearestReset}</option>
+                      {quotaSortOptions.length > 0 && (
+                        <optgroup label={q.remainingOrder}>
+                          {quotaSortOptions.map(({ key, group, window }) => (
+                            <option key={key} value={key}>{q.quotaSortOption(group, q.windows[window])}</option>
+                          ))}
+                        </optgroup>
+                      )}
+                    </select>
+                  </label>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={quotaRefreshDisabled || deletingIds.size > 0}
+                  onClick={() => void handleRefreshQuotas()}
+                >
+                  {refreshingAllQuotas ? <Loader2 className="spin" size={14} /> : <RefreshCw size={14} />}
+                  {refreshingAllQuotas ? q.refreshingAll : q.refreshAll}
+                </button>
+              </div>
+            )}
+
+            {state.accounts.length > 0 && !quotaRefreshAvailable && (
+              <div className="section-subtitle">{q.featureUnavailable}</div>
+            )}
+            {quotaFailure && quotaFailure.accountId === undefined && (
+              <div className="notice-banner warn" role="alert">{q.refreshFailed}</div>
+            )}
+
             {state.accounts.length === 0 ? (
               <section className="card" style={{ padding: '28px', textAlign: 'center' }}>
                 <ShieldCheck size={30} style={{ color: 'var(--accent)', marginBottom: '10px' }} />
@@ -335,9 +451,16 @@ export default function App() {
                   </button>
                 </div>
               </section>
+            ) : visibleAccounts.length === 0 ? (
+              <div className="notice-banner">
+                <span role="status">{q.noMatches}</span>
+                <button type="button" className="btn btn-sm" onClick={() => setAccountFilter('all')}>
+                  {q.clearFilter}
+                </button>
+              </div>
             ) : (
               <div className="accounts-grid">
-                {state.accounts.map((account) => (
+                {visibleAccounts.map((account) => (
                   <AccountCard
                     key={account.id}
                     lang={lang}
@@ -348,6 +471,16 @@ export default function App() {
                       state.appStatus?.runningAccountId === account.id
                     }
                     session={state.sessionStatuses[account.id]}
+                    quota={{
+                      status: quotaStatuses[account.id],
+                      now: quotaNow,
+                      refreshMinutes: quotaRefreshMinutes,
+                      isAuthenticated: state.sessionStatuses[account.id]?.authenticated === true,
+                      refreshing: quotaRequest?.accountId === account.id,
+                      refreshDisabled: quotaRefreshDisabled || deletingIds.has(account.id),
+                      refreshFailed: quotaFailure?.accountId === account.id,
+                      onRefresh: () => void handleRefreshQuotas(account.id),
+                    }}
                     isBusy={isBusy}
                     isWorkflowBusy={isWorkflowBusy}
                     isDeleting={deletingIds.has(account.id)}

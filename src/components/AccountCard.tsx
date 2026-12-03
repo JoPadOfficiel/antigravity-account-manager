@@ -13,7 +13,7 @@ import {
   Terminal,
   Trash2,
 } from 'lucide-react';
-import { useState } from 'react';
+import { type ComponentProps, useState } from 'react';
 import { getMessages } from '../../shared/i18n';
 import type {
   AccountProfile,
@@ -21,6 +21,8 @@ import type {
   ProfileSessionStatus,
   ResolvedLanguage,
 } from '../../shared/types';
+import { getQuotaMessages } from '../quotaMessages';
+import { AccountQuotas } from './AccountQuotas';
 
 interface AccountCardProps {
   lang: ResolvedLanguage;
@@ -28,6 +30,7 @@ interface AccountCardProps {
   isActive: boolean;
   isActuallyRunning?: boolean;
   session?: ProfileSessionStatus;
+  quota: Omit<ComponentProps<typeof AccountQuotas>, 'lang' | 'nickname'>;
   isBusy: boolean;
   isWorkflowBusy?: boolean;
   isDeleting?: boolean;
@@ -58,6 +61,7 @@ export function AccountCard({
   isActive,
   isActuallyRunning,
   session,
+  quota,
   isBusy,
   isWorkflowBusy,
   isDeleting,
@@ -71,6 +75,7 @@ export function AccountCard({
 }: AccountCardProps) {
   const [envOpen, setEnvOpen] = useState(false);
   const c = getMessages(lang).card;
+  const q = getQuotaMessages(lang);
   const disableModify = Boolean(isDeleting || (isWorkflowBusy ?? isBusy));
 
   const isAuthenticated = session?.authenticated === true;
@@ -134,6 +139,7 @@ export function AccountCard({
               ? c.authBusiness
               : c.authPersonal}
         </span>
+        <span className="chip">{q.plans[account.plan ?? 'unknown']}</span>
       </div>
 
       {account.note && <div className="account-note">{account.note}</div>}
@@ -163,6 +169,8 @@ export function AccountCard({
           {formatDateTime(account.lastSwitchedAt, lang, c.never)}
         </span>
       </div>
+
+      <AccountQuotas lang={lang} nickname={account.nickname} {...quota} />
 
       {session?.envPreview && (
         <div>

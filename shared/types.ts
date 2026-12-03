@@ -5,6 +5,24 @@ export type IsolationMode = 'isolated' | 'system';
 export type LanguageSetting = 'auto' | 'zh-CN' | 'en';
 export type ResolvedLanguage = 'zh-CN' | 'en';
 
+export const QUOTA_REFRESH_INTERVALS = [0, 15, 30, 60, 120] as const;
+
+export type AccountPlan = 'unknown' | 'free' | 'pro' | 'ultra';
+
+export interface QuotaEntry {
+  group: string;
+  window: 'five-hour' | 'weekly';
+  remainingPercent: number;
+  resetLabel?: string;
+  resetAt?: string;
+}
+
+export interface QuotaStatus {
+  entries: QuotaEntry[];
+  updatedAt?: string;
+  error?: 'unavailable' | 'restricted';
+}
+
 export interface AccountProfile {
   id: string;
   nickname: string;
@@ -13,7 +31,9 @@ export interface AccountProfile {
   color: string;
   isolationMode: IsolationMode;
   preferredAuthMode: AuthMode;
+  plan?: AccountPlan;
   createdAt: string;
+  quotaRestricted?: boolean;
   lastVerifiedAt?: string;
   lastSwitchedAt?: string;
 }
@@ -54,7 +74,7 @@ export interface RuntimeInfo {
 export interface AuditEntry {
   id: string;
   timestamp: string;
-  source: 'ACP_RPC' | 'ACP_TERMINAL' | 'ENV_ISOLATION' | 'APP_LIFECYCLE';
+  source: 'ACP_RPC' | 'ACP_TERMINAL' | 'ENV_ISOLATION' | 'APP_LIFECYCLE' | 'CLI_QUOTA';
   operation: string;
   status: 'ok' | 'error' | 'running';
   durationMs?: number;
@@ -102,6 +122,7 @@ export interface AppSettings {
   antigravityAppPath: string;
   profilesRootDir: string;
   defaultAuthMode: AuthMode;
+  quotaRefreshMinutes: number;
   extraLaunchArgs: string;
   postRestartCommand: string;
   postRestartCommands: PostRestartCommandItem[];
@@ -152,6 +173,8 @@ export interface AppStateSnapshot {
   workflowState: WorkflowState;
   updateState: UpdateState;
   isRefreshing: boolean;
+  isRefreshingQuotas: boolean;
+  quotaStatuses: Record<string, QuotaStatus>;
   resolvedLanguage: ResolvedLanguage;
   systemLocale: string;
 }
@@ -164,6 +187,7 @@ export interface AccountSaveInput {
   color: string;
   isolationMode: IsolationMode;
   preferredAuthMode: AuthMode;
+  plan?: AccountPlan;
 }
 
 export interface LoginStartInput {

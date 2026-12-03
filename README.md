@@ -147,6 +147,9 @@ flowchart LR
 3. **Add New Accounts**: Click **One-Click Add Account (Browser Auth)** in the top bar. The app initializes a fresh isolated environment, launches `agy acp` browser OAuth, and auto-detects the signed-in email.
 4. **Switch Anytime**: Click **Switch & Restart Antigravity** on any slot card (or select a slot from the tray menu). Antigravity gracefully restarts into that slot's isolated environment without requiring re-login.
 
+**Model quotas.** Click **Refresh quotas** on a connected card or **Refresh all quotas** on the Accounts page. The manager runs `agy -p '/usage'` with that profile's environment and displays the percentage remaining and reset time for each reported quota window. The optional interval in Settings is off by default. Bulk and scheduled reads skip confirmed service restrictions. A failed read retains the last valid report. Free, Pro and Ultra are labels set on the profile because the CLI report does not include the plan. A quota countdown shows Google's reset time.
+
+
 ### CDP Plugin Integration
 
 In **Isolation & Settings**:
@@ -170,7 +173,7 @@ In **Isolation & Settings**:
 | :--- | :--- |
 | **Official `agy acp` Only** | All login, logout, and session checks invoke the official `agy acp` subprocess directly. |
 | **Zero Credential Parsing** | Never reads secrets out of system or isolated Keychains, nor parses OAuth tokens, refresh tokens, or cookies. |
-| **Zero Unauthorized APIs** | Does not contain or call any quota, usage, balance, or billing query endpoints; includes built-in source-level privacy and compliance checks. |
+| **Official CLI quota reports** | Reads the official CLI’s local `/usage` report with the selected profile. The manager does not call private quota, balance, or billing endpoints. |
 
 ---
 

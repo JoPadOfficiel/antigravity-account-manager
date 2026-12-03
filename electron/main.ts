@@ -31,13 +31,15 @@ import type {
   PostRestartCommandItem,
   PostRestartHooksResult,
   ProfileSessionStatus,
+  QuotaStatus,
   ResolvedLanguage,
   RuntimeInfo,
   SwitchStartInput,
   UpdateState,
   WorkflowState,
 } from '../shared/types';
-import { getAgyVersion, resolveAgyBinary } from './acp/binary';
+import { buildBaseEnv, getAgyVersion, resolveAgyBinary } from './acp/binary';
+import { isServiceRestriction, quotaBaseEnv, QuotaReadError, readAccountQuotas } from './quota';
 import { AcpClient, TerminalLoginSession } from './acp/client';
 import {
   extractPreservedLaunchArgs,
@@ -77,6 +79,10 @@ let store: ProfileStore;
 let runtimeInfo: RuntimeInfo | null = null;
 let appStatus: AntigravityAppStatus | null = null;
 let sessionStatuses: Record<string, ProfileSessionStatus> = {};
+const quotaStatuses = new Map<string, QuotaStatus>();
+let quotaRefreshRunning = false;
+let quotaTimer: ReturnType<typeof setInterval> | undefined;
+let quitting = false;
 let auditLog: AuditEntry[] = [];
 let isRefreshing = false;
 
@@ -284,6 +290,14 @@ function getSnapshotState(): AppStateSnapshot {
     runtimeInfo,
     appStatus,
     sessionStatuses: { ...sessionStatuses },
+    isRefreshingQuotas: quotaRefreshRunning,
+    quotaStatuses: Object.fromEntries(data.accounts.flatMap((account) => {
+      const status = quotaStatuses.get(account.id);
+      if (account.quotaRestricted) {
+        return [[account.id, { entries: [], ...status, error: 'restricted' } as QuotaStatus]];
+      }
+      return status ? [[account.id, status]] : [];
+    })),
     auditLog: [...auditLog],
     workflowState: { ...workflowState },
     updateState: { ...updateState },
@@ -329,6 +343,73 @@ function isWorkflowRunning(): boolean {
     workflowState.phase !== 'error' &&
     workflowState.phase !== 'cancelled'
   );
+}
+
+async function refreshQuotas(accountId?: string): Promise<AppStateSnapshot> {
+  if (quitting || quotaRefreshRunning || isWorkflowRunning() || isRefreshing) return getSnapshotState();
+  const settings = store.getSettings();
+  const accounts = store.listAccounts().filter((account) =>
+    (accountId === undefined ? !account.quotaRestricted : account.id === accountId) &&
+    sessionStatuses[account.id]?.authenticated === true,
+  );
+  if (!accounts.length) return getSnapshotState();
+
+  quotaRefreshRunning = true;
+  broadcastState();
+  try {
+    const agyPath = resolveAgyBinary(settings.agyPathOverride);
+    // Query one account at a time and never retry a failed report on another profile.
+    for (const account of accounts) {
+      if (quitting || isWorkflowRunning() || isRefreshing ||
+          store.getSettings().profilesRootDir !== settings.profilesRootDir) break;
+      const session = sessionStatuses[account.id];
+      if (!session?.authenticated || !store.getAccount(account.id)) continue;
+      const stillCurrent = () => !quitting && !isWorkflowRunning() &&
+        Boolean(store.getAccount(account.id)) && sessionStatuses[account.id] === session &&
+        store.getSettings().profilesRootDir === settings.profilesRootDir;
+      const startedAt = Date.now();
+      const audit = (status: 'ok' | 'error', detail: string) => recordAudit({
+        id: crypto.randomUUID(), timestamp: new Date().toISOString(), source: 'CLI_QUOTA',
+        operation: `Read model quotas (${account.nickname})`, status, detail,
+        durationMs: Date.now() - startedAt,
+      });
+      try {
+        const built = buildProfileEnv(account, {
+          profilesRootDir: settings.profilesRootDir,
+          baseEnv: quotaBaseEnv(buildBaseEnv()),
+        });
+        if (!agyPath || session.profileHome !== built.profileHome) throw new QuotaReadError('unavailable');
+        const entries = await readAccountQuotas(agyPath, built.env, getProbeCwd());
+        if (stillCurrent()) {
+          store.markQuotaRestriction(account.id, false);
+          quotaStatuses.set(account.id, { entries, updatedAt: new Date().toISOString() });
+          audit('ok', `${entries.length} quota windows`);
+        }
+      } catch (error) {
+        if (stillCurrent()) {
+          const previous = quotaStatuses.get(account.id);
+          const restricted = error instanceof QuotaReadError && error.kind === 'restricted';
+          if (restricted) store.markQuotaRestriction(account.id, true);
+          quotaStatuses.set(account.id, { entries: [], ...previous, error: restricted ? 'restricted' : 'unavailable' });
+          audit('error', restricted ? 'Antigravity reported a service restriction' : 'No valid quota report');
+        }
+      }
+      scheduleBroadcastState();
+    }
+  } finally {
+    quotaRefreshRunning = false;
+    broadcastState();
+  }
+  return getSnapshotState();
+}
+
+function scheduleQuotaRefresh(): void {
+  clearInterval(quotaTimer);
+  quotaTimer = undefined;
+  const minutes = store.getSettings().quotaRefreshMinutes;
+  if (minutes > 0) {
+    quotaTimer = setInterval(() => { void refreshQuotas().catch(() => undefined); }, minutes * 60_000);
+  }
 }
 
 function enrichAppStatusWithAccount(status: AntigravityAppStatus): AntigravityAppStatus {
@@ -633,6 +714,7 @@ async function probeAccountInternal(
     return status;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
+    if (isServiceRestriction(msg)) store.markQuotaRestriction(account.id, true);
     const status: ProfileSessionStatus = {
       accountId: account.id,
       authenticated: false,
@@ -1683,6 +1765,11 @@ function createMainWindow(): void {
 function registerIpcHandlers(): void {
   ipcMain.handle('state:get', () => getSnapshotState());
 
+  ipcMain.handle('quota:refresh', async (_evt, accountId?: string) => {
+    if (accountId !== undefined && typeof accountId !== 'string') throw new Error('Invalid quota profile');
+    return await refreshQuotas(accountId);
+  });
+
   ipcMain.handle('acp:refreshAll', async () => await refreshAll());
 
   ipcMain.handle('acp:probeAccount', async (_evt, accountId: string) => {
@@ -1746,6 +1833,7 @@ function registerIpcHandlers(): void {
     const settings = store.getSettings();
     store.deleteAccount(id);
     delete sessionStatuses[id];
+    quotaStatuses.delete(id);
     if (target && removeProfileDir && target.isolationMode === 'isolated') {
       await stageAndRemoveIsolatedProfileDirAsync(target, settings.profilesRootDir, {
         onAudit: recordAudit,
@@ -1846,7 +1934,10 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('settings:update', async (_evt, partial: Partial<AppSettings>) => {
+    const previous = store.getSettings();
     const updated = store.updateSettings(partial);
+    if (previous.profilesRootDir !== updated.profilesRootDir) quotaStatuses.clear();
+    if (previous.quotaRefreshMinutes !== updated.quotaRefreshMinutes) scheduleQuotaRefresh();
     applyThemeSetting(updated.theme);
     if (
       partial.shareConversationsAndProjects !== undefined ||
@@ -2061,6 +2152,7 @@ app.whenReady().then(() => {
   if (process.env.ACP_MANAGER_SMOKE_TEST !== '1') {
     void refreshAll();
     startAppLifecycleMonitor();
+    scheduleQuotaRefresh();
     setTimeout(() => {
       void cleanupStaleProfileTrash(store.getSettings().profilesRootDir, recordAudit);
     }, 3000);
@@ -2069,6 +2161,11 @@ app.whenReady().then(() => {
   app.on('activate', () => {
     showMainWindow();
   });
+});
+
+app.on('before-quit', () => {
+  quitting = true;
+  clearInterval(quotaTimer);
 });
 
 app.on('window-all-closed', () => {

@@ -62,6 +62,30 @@ describe('ProfileStore', () => {
     }
   });
 
+  it('persists opt-in quota settings, manual plan and confirmed restrictions', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-mgr-quota-store-'));
+    const file = path.join(dir, 'profiles.json');
+    try {
+      let store = new ProfileStore(file);
+      expect(store.getSettings().quotaRefreshMinutes).toBe(0);
+      const account = store.upsertAccount({
+        nickname: 'Test profile', color: '#10b981', isolationMode: 'isolated',
+        preferredAuthMode: 'terminal-login', plan: 'ultra',
+      });
+      store.updateSettings({ quotaRefreshMinutes: 30 });
+      store.markQuotaRestriction(account.id, true);
+      store = new ProfileStore(file);
+      expect(store.getSettings().quotaRefreshMinutes).toBe(30);
+      expect(store.getAccount(account.id)).toMatchObject({ plan: 'ultra', quotaRestricted: true });
+      store.updateSettings({ quotaRefreshMinutes: 1 });
+      expect(store.getSettings().quotaRefreshMinutes).toBe(0);
+      store.markQuotaRestriction(account.id, false);
+      expect(new ProfileStore(file).getAccount(account.id)?.quotaRestricted).toBeUndefined();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('generates sequential account defaults, reuses gaps, and defaults to auto language', () => {
     const defaults = createDefaultSettings();
     expect(defaults.defaultAuthMode).toBe('terminal-login');

@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { getMessages } from '../shared/i18n';
+import { QUOTA_REFRESH_INTERVALS } from '../shared/types';
 import type { AccountProfile, AccountSaveInput, AppSettings, ResolvedLanguage } from '../shared/types';
 import { DEFAULT_ANTIGRAVITY_APP_PATH } from './antigravityApp';
 import { getDefaultProfilesRootDir } from './envIsolation';
@@ -56,6 +57,7 @@ export function createDefaultSettings(): AppSettings {
     antigravityAppPath: DEFAULT_ANTIGRAVITY_APP_PATH,
     profilesRootDir: getDefaultProfilesRootDir(),
     defaultAuthMode: 'terminal-login',
+    quotaRefreshMinutes: 0,
     extraLaunchArgs: '',
     postRestartCommand: '',
     postRestartCommands: [],
@@ -67,6 +69,10 @@ export function createDefaultSettings(): AppSettings {
     theme: 'system',
     language: 'auto',
   };
+}
+
+function normalizeQuotaInterval(value: number): number {
+  return QUOTA_REFRESH_INTERVALS.some((interval) => interval === value) ? value : 0;
 }
 
 function createDefaultStore(): StoreData {
@@ -111,6 +117,7 @@ export class ProfileStore {
         ...defaults,
         ...(parsed.settings ?? {}),
       };
+      mergedSettings.quotaRefreshMinutes = normalizeQuotaInterval(mergedSettings.quotaRefreshMinutes);
       let needsPersist = false;
       const migrations = {
         ...(parsed.migrations ?? {}),
@@ -202,6 +209,10 @@ export class ProfileStore {
       throw new Error(msgs.emptyNicknameError);
     }
 
+    if (input.plan !== undefined && !['unknown', 'free', 'pro', 'ultra'].includes(input.plan)) {
+      throw new Error('Unsupported account plan');
+    }
+
     // Only one account can be bound to the shared system default environment
     if (input.isolationMode === 'system') {
       const existingSystem = this.data.accounts.find(
@@ -224,6 +235,7 @@ export class ProfileStore {
           color: input.color || existing.color,
           isolationMode: existing.isolationMode, // keep isolation mode immutable once created
           preferredAuthMode: input.preferredAuthMode,
+          plan: input.plan ?? existing.plan,
         };
         this.data.accounts[idx] = updated;
         this.persist();
@@ -239,6 +251,7 @@ export class ProfileStore {
       color: input.color || '#3b82f6',
       isolationMode: input.isolationMode,
       preferredAuthMode: input.preferredAuthMode,
+      plan: input.plan,
       createdAt: new Date().toISOString(),
     };
     this.data.accounts.push(created);
@@ -268,6 +281,13 @@ export class ProfileStore {
         };
       }
     }
+    this.persist();
+  }
+
+  markQuotaRestriction(id: string, restricted: boolean): void {
+    const account = this.getAccount(id);
+    if (!account || Boolean(account.quotaRestricted) === restricted) return;
+    account.quotaRestricted = restricted || undefined;
     this.persist();
   }
 
@@ -317,6 +337,7 @@ export class ProfileStore {
       ...this.data.settings,
       ...partial,
     };
+    this.data.settings.quotaRefreshMinutes = normalizeQuotaInterval(this.data.settings.quotaRefreshMinutes);
     this.persist();
     return { ...this.data.settings };
   }

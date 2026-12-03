@@ -1,6 +1,7 @@
 import { ArrowUpCircle, Loader2, RefreshCw, ScrollText, Settings, ShieldCheck, Users } from 'lucide-react';
 import appIconUrl from '../../docs/icon.png';
 import { getMessages } from '../../shared/i18n';
+import { getQuotaMessages } from '../quotaMessages';
 import type {
   AntigravityAppStatus,
   ResolvedLanguage,
@@ -77,7 +78,7 @@ export function Header({
           <img src={appIconUrl} alt="" className="brand-icon" />
           <span>Antigravity Account Manager</span>
         </div>
-        <span className="brand-badge" title={h.brandBadgeTitle}>
+        <span className="brand-badge" title={getQuotaMessages(lang).isolation}>
           <ShieldCheck size={12} />
           {h.brandBadge}
         </span>
