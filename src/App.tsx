@@ -120,13 +120,17 @@ export default function App() {
   const filterLabels = { ...q.plans, all: q.allAccounts, abnormal: q.abnormal, restricted: q.restricted };
   const quotaSortOptions = getQuotaSortOptions(state.accounts, quotaStatuses, lang);
   const quotaSortOption = quotaSortOptions.find((option) => option.key === accountSort);
-  const filteredAccounts = state.accounts.filter((account) => {
+  const matchesFilter = (account: AccountProfile, filter: AccountFilter) => {
     const error = quotaStatuses[account.id]?.error;
-    if (accountFilter === 'all') return true;
-    if (accountFilter === 'abnormal') return error === 'restricted' || error === 'unavailable';
-    if (accountFilter === 'restricted') return error === 'restricted';
-    return account.plan === accountFilter;
-  });
+    if (filter === 'all') return true;
+    if (filter === 'abnormal') return error === 'restricted' || error === 'unavailable';
+    if (filter === 'restricted') return error === 'restricted';
+    return account.plan === filter;
+  };
+  const filterCounts = Object.fromEntries(accountFilters.map((filter) => [
+    filter, state.accounts.filter((account) => matchesFilter(account, filter)).length,
+  ]));
+  const filteredAccounts = state.accounts.filter((account) => matchesFilter(account, accountFilter));
   const visibleAccounts = sortAccounts(
     filteredAccounts, quotaStatuses, accountSort === 'reset' ? 'reset' : quotaSortOption, quotaNow,
   );
@@ -358,18 +362,19 @@ export default function App() {
             {state.accounts.length > 0 && (
               <div className="quota-toolbar">
                 <div className="action-group">
-                  <label className="quota-control">
-                    {q.filter}
-                    <select
-                      className="select quota-select"
-                      value={accountFilter}
-                      onChange={(event) => setAccountFilter(event.currentTarget.value as AccountFilter)}
-                    >
-                      {accountFilters.map((filter) => (
-                        <option key={filter} value={filter}>{filterLabels[filter]}</option>
-                      ))}
-                    </select>
-                  </label>
+                  <div className="account-filter-bar" role="group" aria-label={q.filter}>
+                    {accountFilters.map((filter) => (
+                      <button
+                        key={filter}
+                        className="account-filter-button"
+                        type="button"
+                        aria-pressed={accountFilter === filter}
+                        onClick={() => setAccountFilter(filter)}
+                      >
+                        {filterLabels[filter]} <span className="account-filter-count">{filterCounts[filter]}</span>
+                      </button>
+                    ))}
+                  </div>
                   <label className="quota-control">
                     {q.sort}
                     <select

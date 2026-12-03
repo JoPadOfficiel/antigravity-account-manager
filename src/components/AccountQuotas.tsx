@@ -1,5 +1,5 @@
 import { Loader2, RefreshCw } from 'lucide-react';
-import { useId } from 'react';
+import { useId, type CSSProperties } from 'react';
 import type { QuotaEntry, QuotaStatus, ResolvedLanguage } from '../../shared/types';
 import { getQuotaMessages } from '../quotaMessages';
 
@@ -56,7 +56,7 @@ function QuotaGauge({ entry, now, lang }: { entry: QuotaEntry; now: number; lang
   }
 
   return (
-    <div className="quota-gauge">
+    <div className="quota-gauge" style={{ '--quota-hue': percent * 1.4 } as CSSProperties}>
       <div className="quota-gauge-label" aria-hidden="true">
         <span>{windowLabel}</span>
         <strong>{percentLabel}</strong>
