@@ -51,6 +51,8 @@ export interface RuntimeInfo {
   error?: string;
 }
 
+export type WarmupScheduleMode = 'off' | 'five-hour' | 'weekly';
+
 export interface WarmupStatus {
   state: 'running' | 'ready' | 'failed' | 'restricted';
   checkedAt: string;
@@ -115,7 +117,7 @@ export interface AppSettings {
   symlinkShellConfig: boolean;
   autoRestoreActiveAccount: boolean;
   showTrayAccount: boolean;
-  warmupOnSwitch: boolean;
+  warmupSchedule: WarmupScheduleMode;
   theme: 'system' | 'dark' | 'light';
   language: LanguageSetting;
 }

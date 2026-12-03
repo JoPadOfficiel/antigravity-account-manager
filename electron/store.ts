@@ -64,10 +64,14 @@ export function createDefaultSettings(): AppSettings {
     symlinkShellConfig: true,
     autoRestoreActiveAccount: true,
     showTrayAccount: false,
-    warmupOnSwitch: false,
+    warmupSchedule: 'off',
     theme: 'system',
     language: 'auto',
   };
+}
+
+function normalizeWarmupSchedule(value: AppSettings['warmupSchedule']): AppSettings['warmupSchedule'] {
+  return value === 'five-hour' || value === 'weekly' ? value : 'off';
 }
 
 function createDefaultStore(): StoreData {
@@ -112,6 +116,7 @@ export class ProfileStore {
         ...defaults,
         ...(parsed.settings ?? {}),
       };
+      mergedSettings.warmupSchedule = normalizeWarmupSchedule(mergedSettings.warmupSchedule);
       let needsPersist = false;
       const migrations = {
         ...(parsed.migrations ?? {}),
@@ -318,6 +323,7 @@ export class ProfileStore {
       ...this.data.settings,
       ...partial,
     };
+    this.data.settings.warmupSchedule = normalizeWarmupSchedule(this.data.settings.warmupSchedule);
     this.persist();
     return { ...this.data.settings };
   }

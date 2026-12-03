@@ -222,25 +222,27 @@ export function AccountCard({
             {isAuthenticated ? c.switchAndRestart : c.loginAndLaunch}
           </button>
 
-          <button
-            type="button"
-            className="btn btn-sm"
-            disabled={isBusy}
-            onClick={() => onStartLogin(account, account.preferredAuthMode)}
-            title={c.preloginTitle}
-          >
-            <KeyRound size={12} />
-            {isAuthenticated ? c.reauthorize : c.prelogin}
-          </button>
-          <button type="button" className="btn btn-sm" title={w.hint}
-            disabled={isBusy || warmupBusy || !isAuthenticated || warmup?.state === 'restricted'}
-            onClick={onWarmup}>
-            <Zap size={12} aria-hidden="true" />
-            {warmup?.state === 'running' ? w.running : w.action}
-          </button>
-          {warmup && warmup.state !== 'running' && (
-            <span className={`chip ${warmup.state === 'ready' ? 'good' : 'warn'}`} role="status">{w[warmup.state]}</span>
-          )}
+          <div className="reauth-warmup-actions">
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={isBusy}
+              onClick={() => onStartLogin(account, account.preferredAuthMode)}
+              title={c.preloginTitle}
+            >
+              <KeyRound size={12} />
+              {isAuthenticated ? c.reauthorize : c.prelogin}
+            </button>
+            <button type="button" className="btn icon-btn warmup-icon" title={w.action}
+              aria-label={w.action} data-warmup-state={warmup?.state}
+              disabled={isBusy || warmupBusy || !isAuthenticated || warmup?.state === 'restricted'}
+              onClick={onWarmup}>
+              {warmup?.state === 'running'
+                ? <Loader2 className="spin" size={13} aria-hidden="true" />
+                : <Zap size={13} aria-hidden="true" />}
+            </button>
+            <span className="warmup-sr-only" role="status">{warmup ? w[warmup.state] : ''}</span>
+          </div>
         </div>
 
         <div className="action-group">

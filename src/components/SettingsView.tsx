@@ -459,11 +459,16 @@ export function SettingsView({
 
         <div className="card setting-row">
           <div className="setting-info">
-            <div className="setting-title">{warmup.onSwitch}</div>
-            <div className="setting-desc">{warmup.hint}</div>
+            <label className="setting-title" htmlFor="warmup-schedule">{warmup.schedule}</label>
+            <div className="setting-desc" id="warmup-schedule-hint">{warmup.scheduleHint} {warmup.hint}</div>
           </div>
-          <input type="checkbox" aria-label={warmup.onSwitch} checked={settings.warmupOnSwitch}
-            onChange={(event) => void onUpdateSettings({ warmupOnSwitch: event.currentTarget.checked })} />
+          <select id="warmup-schedule" className="select" aria-describedby="warmup-schedule-hint"
+            value={settings.warmupSchedule}
+            onChange={(event) => void onUpdateSettings({ warmupSchedule: event.currentTarget.value as AppSettings['warmupSchedule'] })}>
+            <option value="off">{warmup.off}</option>
+            <option value="five-hour">{warmup.fiveHour}</option>
+            <option value="weekly">{warmup.weekly}</option>
+          </select>
         </div>
 
         <div className="card setting-row">
