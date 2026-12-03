@@ -15,7 +15,10 @@ import { ActiveBanner } from './components/ActiveBanner';
 import { AuditLogView } from './components/AuditLogView';
 import { ActiveTab, Header } from './components/Header';
 import { SettingsView } from './components/SettingsView';
+import { Zap } from 'lucide-react';
 import { WorkflowModal } from './components/WorkflowModal';
+
+import { getWarmupMessages } from './warmupMessages';
 
 export default function App() {
   const [state, setState] = useState<AppStateSnapshot | null>(null);
@@ -73,6 +76,7 @@ export default function App() {
     );
   }
 
+  const w = getWarmupMessages(lang);
   const activeAccount = state.accounts.find((a) => a.id === state.activeAccountId);
   const runningAccount = state.appStatus?.runningAccountId
     ? state.accounts.find((a) => a.id === state.appStatus?.runningAccountId)
@@ -84,7 +88,7 @@ export default function App() {
     state.workflowState.phase !== 'done' &&
     state.workflowState.phase !== 'error' &&
     state.workflowState.phase !== 'cancelled';
-  const isBusy = isWorkflowBusy || state.isRefreshing;
+  const isBusy = isWorkflowBusy || state.isRefreshing || state.isWarmingUp;
   const targetAccount = state.accounts.find((a) => a.id === state.workflowState.targetAccountId);
 
   const handleSaveAccount = async (input: AccountSaveInput) => {
@@ -289,6 +293,13 @@ export default function App() {
                   <Plus size={14} />
                   {t.app.customSlotBtn}
                 </button>
+            {state.accounts.some((account) => state.sessionStatuses[account.id]?.authenticated && state.warmupStatuses[account.id]?.state !== 'restricted') && (
+                <button type="button" className="btn btn-sm" title={w.hint} disabled={isBusy || state.isWarmingUp}
+                  onClick={() => void window.accountManager.warmUp().then(setState).catch(() => undefined)}>
+                  <Zap size={14} aria-hidden="true" />{state.isWarmingUp ? w.running : w.all}
+                </button>
+            )}
+
               </div>
             </div>
 
@@ -370,6 +381,9 @@ export default function App() {
                     }
                     onEdit={(acc) => setFormModal({ open: true, editing: acc })}
                     onDelete={(acc) => void handleDeleteAccount(acc)}
+                    warmup={state.warmupStatuses[account.id]}
+                    warmupBusy={state.isWarmingUp}
+                    onWarmup={() => void window.accountManager.warmUp(account.id).then(setState).catch(() => undefined)}
                   />
                 ))}
               </div>

@@ -16,6 +16,8 @@ import type {
   UpdateState,
 } from '../../shared/types';
 
+import { getWarmupMessages } from '../warmupMessages';
+
 interface SettingsViewProps {
   lang: ResolvedLanguage;
   systemLocale: string;
@@ -88,6 +90,8 @@ export function SettingsView({
   const [savedNotice, setSavedNotice] = useState(false);
   const [hooksRunning, setHooksRunning] = useState(false);
   const [hooksNotice, setHooksNotice] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const warmup = getWarmupMessages(lang);
 
   const handleAddCommand = () => {
     setPostCommands((prev) => [
@@ -451,6 +455,15 @@ export function SettingsView({
             onChange={(checked) => void onUpdateSettings({ symlinkShellConfig: checked })}
             label={settings.symlinkShellConfig ? s.enabled : s.disabled}
           />
+        </div>
+
+        <div className="card setting-row">
+          <div className="setting-info">
+            <div className="setting-title">{warmup.onSwitch}</div>
+            <div className="setting-desc">{warmup.hint}</div>
+          </div>
+          <input type="checkbox" aria-label={warmup.onSwitch} checked={settings.warmupOnSwitch}
+            onChange={(event) => void onUpdateSettings({ warmupOnSwitch: event.currentTarget.checked })} />
         </div>
 
         <div className="card setting-row">

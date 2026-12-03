@@ -36,6 +36,7 @@ import type {
   SwitchStartInput,
   UpdateState,
   WorkflowState,
+  WarmupStatus,
 } from '../shared/types';
 import { getAgyVersion, resolveAgyBinary } from './acp/binary';
 import { AcpClient, TerminalLoginSession } from './acp/client';
@@ -61,6 +62,7 @@ import {
   stageAndRemoveIsolatedProfileDirAsync,
   syncProfileConfigToHost,
 } from './envIsolation';
+import { buildBaseEnv } from './acp/binary';
 import { generateNextAccountDefaults, ProfileStore } from './store';
 import { formatTrayMenuAccountLabel, formatTraySlotBadge } from './trayLabel';
 import {
@@ -85,6 +87,8 @@ let workflowState: WorkflowState = {
   phase: 'idle',
   message: '',
 };
+const warmupStatuses = new Map<string, WarmupStatus>();
+let isWarmingUp = false;
 let updateState: UpdateState = {
   phase: 'idle',
   currentVersion: '1.0.2',
@@ -290,6 +294,8 @@ function getSnapshotState(): AppStateSnapshot {
     isRefreshing,
     resolvedLanguage,
     systemLocale,
+    warmupStatuses: Object.fromEntries(warmupStatuses),
+    isWarmingUp,
   };
 }
 
@@ -1347,6 +1353,74 @@ async function startSwitchAndRestart(
   }
 }
 
+function isKnownRestriction(text: string): boolean {
+  return /\bTOS_VIOLATION\b|this service has been disabled in this account for violation of terms of service/i.test(text);
+}
+
+async function runWarmups(accountId?: string, automatic = false): Promise<AppStateSnapshot> {
+  if (isWarmingUp || isRefreshing || isWorkflowRunning()) return getSnapshotState();
+  const settings = store.getSettings();
+  const agyPath = resolveAgyBinary(settings.agyPathOverride);
+  if (!agyPath) return getSnapshotState();
+  const accounts = store.listAccounts().filter((account) =>
+    (accountId === undefined || account.id === accountId) &&
+    sessionStatuses[account.id]?.authenticated === true &&
+    !isKnownRestriction(sessionStatuses[account.id]?.error ?? '') &&
+    !('quotaRestricted' in account && account.quotaRestricted === true) &&
+    warmupStatuses.get(account.id)?.state !== 'restricted',
+  );
+  if (!accounts.length) return getSnapshotState();
+  isWarmingUp = true;
+  broadcastState();
+  try {
+    for (const account of accounts) {
+      if (isWorkflowRunning() || isRefreshing || store.getSettings().profilesRootDir !== settings.profilesRootDir) break;
+      if (!store.getAccount(account.id) || !sessionStatuses[account.id]?.authenticated) continue;
+      const last = warmupStatuses.get(account.id);
+      if (automatic && last && Date.now() - Date.parse(last.checkedAt) < 15 * 60_000) continue;
+      const snapshot = sessionStatuses[account.id];
+      const baseEnv = Object.fromEntries(Object.entries(buildBaseEnv()).filter(([name]) =>
+        !/^(?:GEMINI_|GOOGLE_|GCLOUD_|AGY_|ANTIGRAVITY_|ANTHROPIC_|CPA_|CLIPROXYAPI_|SSH_)/i.test(name),
+      ));
+      const built = buildProfileEnv(account, { profilesRootDir: settings.profilesRootDir, baseEnv });
+      if (built.profileHome !== snapshot.profileHome) continue;
+      const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'antigravity-warmup-'));
+      const client = new AcpClient({
+        agyPath,
+        env: built.env,
+        args: ['acp', '--include-default-customizations=false'],
+      });
+      const now = new Date().toISOString();
+      warmupStatuses.set(account.id, { state: 'running', checkedAt: now });
+      scheduleBroadcastState();
+      let state: WarmupStatus['state'] = 'failed';
+      try {
+        await client.initialize();
+        await client.warmUp(cwd);
+        state = 'ready';
+      } catch (error) {
+        if (isKnownRestriction(error instanceof Error ? error.message : String(error))) state = 'restricted';
+      } finally {
+        await client.close();
+        fs.rmSync(cwd, { force: true, recursive: true });
+      }
+      if (store.getAccount(account.id) && sessionStatuses[account.id] === snapshot) {
+        warmupStatuses.set(account.id, { state, checkedAt: new Date().toISOString() });
+        recordAudit({ id: crypto.randomUUID(), timestamp: now, source: 'ACP_RPC',
+          operation: `Warm up (${account.nickname})`, status: state === 'ready' ? 'ok' : 'error', detail: state });
+      } else if (warmupStatuses.get(account.id)?.checkedAt === now) {
+        warmupStatuses.delete(account.id);
+      }
+      // Stop an explicit batch after a service rejection or indeterminate result.
+      if (state !== 'ready') break;
+    }
+  } finally {
+    isWarmingUp = false;
+    broadcastState();
+  }
+  return getSnapshotState();
+}
+
 async function restartActiveApp(): Promise<void> {
   const m = getMessages(getResolvedLanguage()).main;
   if (isWorkflowRunning()) {
@@ -1744,6 +1818,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle('account:delete', async (_evt, id: string, removeProfileDir?: boolean) => {
     const target = store.getAccount(id);
     const settings = store.getSettings();
+    warmupStatuses.delete(id);
     store.deleteAccount(id);
     delete sessionStatuses[id];
     if (target && removeProfileDir && target.isolationMode === 'isolated') {
@@ -1759,8 +1834,18 @@ function registerIpcHandlers(): void {
     void startLoginFlow(input);
   });
 
+  ipcMain.handle('warmup:run', async (_evt, accountId?: string) => {
+    if (accountId !== undefined && typeof accountId !== 'string') throw new Error('Invalid warm-up account');
+    return await runWarmups(accountId);
+  });
+
   ipcMain.handle('app:switchAndRestart', async (_evt, input: SwitchStartInput) => {
-    void startSwitchAndRestart(input);
+    const previous = workflowState;
+    await startSwitchAndRestart(input);
+    if (workflowState !== previous && store.getSettings().warmupOnSwitch === true && workflowState.kind === 'switch' &&
+        workflowState.phase === 'done' && workflowState.targetAccountId === input.accountId) {
+      void runWarmups(input.accountId, true).catch(() => undefined);
+    }
   });
 
   ipcMain.handle('app:restartActive', async () => {

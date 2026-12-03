@@ -12,14 +12,17 @@ import {
   Shield,
   Terminal,
   Trash2,
+  Zap,
 } from 'lucide-react';
 import { useState } from 'react';
 import { getMessages } from '../../shared/i18n';
+import { getWarmupMessages } from '../warmupMessages';
 import type {
   AccountProfile,
   AuthMode,
   ProfileSessionStatus,
   ResolvedLanguage,
+  WarmupStatus,
 } from '../../shared/types';
 
 interface AccountCardProps {
@@ -38,6 +41,9 @@ interface AccountCardProps {
   onOpenFolder: (account: AccountProfile) => void;
   onEdit: (account: AccountProfile) => void;
   onDelete: (account: AccountProfile) => void;
+  warmup?: WarmupStatus;
+  warmupBusy: boolean;
+  onWarmup: () => void;
 }
 
 function formatDateTime(iso: string | undefined, lang: ResolvedLanguage, neverLabel: string): string {
@@ -68,11 +74,15 @@ export function AccountCard({
   onOpenFolder,
   onEdit,
   onDelete,
+  warmup,
+  warmupBusy,
+  onWarmup,
 }: AccountCardProps) {
   const [envOpen, setEnvOpen] = useState(false);
   const c = getMessages(lang).card;
   const disableModify = Boolean(isDeleting || (isWorkflowBusy ?? isBusy));
 
+  const w = getWarmupMessages(lang);
   const isAuthenticated = session?.authenticated === true;
   const authLabel = !session
     ? c.statusUnknown
@@ -222,6 +232,15 @@ export function AccountCard({
             <KeyRound size={12} />
             {isAuthenticated ? c.reauthorize : c.prelogin}
           </button>
+          <button type="button" className="btn btn-sm" title={w.hint}
+            disabled={isBusy || warmupBusy || !isAuthenticated || warmup?.state === 'restricted'}
+            onClick={onWarmup}>
+            <Zap size={12} aria-hidden="true" />
+            {warmup?.state === 'running' ? w.running : w.action}
+          </button>
+          {warmup && warmup.state !== 'running' && (
+            <span className={`chip ${warmup.state === 'ready' ? 'good' : 'warn'}`} role="status">{w[warmup.state]}</span>
+          )}
         </div>
 
         <div className="action-group">

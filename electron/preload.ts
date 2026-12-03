@@ -30,6 +30,7 @@ export interface AccountManagerApi {
   updateSettings: (partial: Partial<AppSettings>) => Promise<AppStateSnapshot>;
   openProfileInFinder: (accountId?: string) => Promise<void>;
   clearAuditLog: () => Promise<AppStateSnapshot>;
+  warmUp: (accountId?: string) => Promise<AppStateSnapshot>;
   openExternalUrl: (url: string) => Promise<void>;
   copyText: (text: string) => Promise<void>;
   onStateChanged: (callback: (snapshot: AppStateSnapshot) => void) => () => void;
@@ -57,6 +58,7 @@ const api: AccountManagerApi = {
   updateSettings: (partial) => ipcRenderer.invoke('settings:update', partial),
   openProfileInFinder: (accountId) => ipcRenderer.invoke('shell:openProfileFolder', accountId),
   clearAuditLog: () => ipcRenderer.invoke('audit:clear'),
+  warmUp: (accountId) => ipcRenderer.invoke('warmup:run', accountId),
   openExternalUrl: (url) => ipcRenderer.invoke('shell:openExternal', url),
   copyText: (text) => ipcRenderer.invoke('clipboard:writeText', text),
   onStateChanged: (callback) => {

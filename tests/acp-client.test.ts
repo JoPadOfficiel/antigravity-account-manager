@@ -12,6 +12,23 @@ import {
 const MOCK_SERVER = path.resolve(__dirname, 'mock-acp-server.mjs');
 
 describe('AcpClient & TerminalLoginSession with isolated env propagation', () => {
+  it.each([
+    [undefined, undefined],
+    ['restricted', 'TOS_VIOLATION'],
+    ['wrong', 'expected response'],
+  ] as const)('warm-up verifies the selected session and denies tool approval (%s)', async (mode, error) => {
+    const client = new AcpClient({ agyPath: process.execPath, args: [MOCK_SERVER],
+      env: { ...process.env, MOCK_WARMUP: mode } });
+    try {
+      await client.initialize();
+      const attempt = client.warmUp(os.tmpdir());
+      if (error) await expect(attempt).rejects.toThrow(error);
+      else await expect(attempt).resolves.toBeUndefined();
+    } finally {
+      await client.close();
+    }
+  });
+
   it('propagates isolated env and performs initialize, probeAuthStatus, logout, and authenticate', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-acp-client-'));
     const envRecordFile = path.join(tmpDir, 'env.json');

@@ -64,6 +64,7 @@ export function createDefaultSettings(): AppSettings {
     symlinkShellConfig: true,
     autoRestoreActiveAccount: true,
     showTrayAccount: false,
+    warmupOnSwitch: false,
     theme: 'system',
     language: 'auto',
   };

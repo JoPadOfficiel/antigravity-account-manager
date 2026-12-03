@@ -161,6 +161,10 @@ In **Isolation & Settings**:
 
 ---
 
+### Model warm-up
+
+**Warm up.** Use the button next to **Re-auth** to send one short test turn to the selected account's current model, or use the bulk button for connected profiles. The optional switch setting runs the same check after a successful manual account switch. It is off by default. This check uses quota. The app cancels tool permission requests and stops a batch on failure. Warm-up does not refresh or reset a quota window.
+
 ## Compliance & Security
 
 > [!IMPORTANT]
