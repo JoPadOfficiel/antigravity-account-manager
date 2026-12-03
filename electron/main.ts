@@ -62,7 +62,7 @@ import {
   stageAndRemoveIsolatedProfileDirAsync,
   syncProfileConfigToHost,
 } from './envIsolation';
-import { buildBaseEnv } from './acp/binary';
+import * as agyBinary from './acp/binary';
 import { generateNextAccountDefaults, ProfileStore } from './store';
 import { formatTrayMenuAccountLabel, formatTraySlotBadge } from './trayLabel';
 import {
@@ -1379,7 +1379,7 @@ async function runWarmups(accountId?: string, automatic = false): Promise<AppSta
       const last = warmupStatuses.get(account.id);
       if (automatic && last && Date.now() - Date.parse(last.checkedAt) < 15 * 60_000) continue;
       const snapshot = sessionStatuses[account.id];
-      const baseEnv = Object.fromEntries(Object.entries(buildBaseEnv()).filter(([name]) =>
+      const baseEnv = Object.fromEntries(Object.entries(agyBinary.buildBaseEnv()).filter(([name]) =>
         !/^(?:GEMINI_|GOOGLE_|GCLOUD_|AGY_|ANTIGRAVITY_|ANTHROPIC_|CPA_|CLIPROXYAPI_|SSH_)/i.test(name),
       ));
       const built = buildProfileEnv(account, { profilesRootDir: settings.profilesRootDir, baseEnv });
