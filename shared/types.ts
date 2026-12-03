@@ -1,3 +1,6 @@
+import type { QuotaEntry } from './quotaEntry';
+export type { QuotaEntry } from './quotaEntry';
+
 export type AuthMode = 'terminal-login' | 'oauth-personal' | 'oauth-business';
 
 export type IsolationMode = 'isolated' | 'system';
@@ -8,14 +11,6 @@ export type ResolvedLanguage = 'zh-CN' | 'en';
 export const QUOTA_REFRESH_INTERVALS = [0, 15, 30, 60, 120] as const;
 
 export type AccountPlan = 'unknown' | 'free' | 'pro' | 'ultra';
-
-export interface QuotaEntry {
-  group: string;
-  window: 'five-hour' | 'weekly';
-  remainingPercent: number;
-  resetLabel?: string;
-  resetAt?: string;
-}
 
 export interface QuotaStatus {
   entries: QuotaEntry[];

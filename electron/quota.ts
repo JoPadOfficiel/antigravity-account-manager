@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import path from 'node:path';
-import type { QuotaEntry } from '../shared/types';
+import type { QuotaEntry } from '../shared/quotaEntry';
 
 const run = promisify(execFile);
 const ROW = /^(.+?)(?:\t+| {2,})(Weekly|Five Hour) Limit Remaining\s+(\d{1,3})%(?:\s+(.+))?$/;
